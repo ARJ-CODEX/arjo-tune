@@ -1,6 +1,6 @@
 /* ARJO Tune offline shell. Copyright (c) A.R.J. All rights reserved. */
 "use strict";
-const CACHE = "arjo-tune-v2";
+const CACHE = "arjo-tune-v3";
 const ASSETS = ["./", "index.html", "style.css", "core.js", "guide.js", "app.js",
   "manifest.webmanifest", "icon.svg", "icon-192.png", "icon-512.png",
   "icon-maskable-512.png", "apple-touch-icon.png", "favicon.ico"];
@@ -18,6 +18,7 @@ self.addEventListener("activate", (event) => {
 self.addEventListener("fetch", (event) => {
   const url = new URL(event.request.url);
   if (event.request.method !== "GET" || url.origin !== self.location.origin) return;
+  if (event.request.headers.has("range")) return; /* never cache partial media */
   event.respondWith(
     caches.match(event.request, { ignoreSearch: true }).then((cached) => {
       const network = fetch(event.request).then((response) => {
@@ -26,7 +27,9 @@ self.addEventListener("fetch", (event) => {
           caches.open(CACHE).then((c) => c.put(event.request, copy)).catch(() => {});
         }
         return response;
-      }).catch(() => cached || caches.match("index.html"));
+      }).catch(async () => cached || await caches.match("index.html") ||
+        new Response("ARJO Tune is offline and this file is not cached yet.",
+          { status: 503, headers: { "Content-Type": "text/plain" } }));
       return cached || network;
     })
   );

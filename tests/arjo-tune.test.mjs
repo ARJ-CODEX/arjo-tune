@@ -215,3 +215,91 @@ test("uncapped render over 10 minutes is refused clearly", () => {
   assert.throws(() => Core.renderChannels(sine(601), SR,
     { start: 0, end: 601, ringtoneCap: false, normalize: false }, 601), RangeError);
 });
+test("oversized slow render is refused before allocating the output", () => {
+  /* 30 min at 0.25x would render 2 hours; refusal must be near-instant,
+     proving no multi-gigabyte speed-shift happened first. */
+  const ch = [new Float32Array(1800 * 1000).fill(0.1)];
+  const t0 = Date.now();
+  assert.throws(() => Core.renderChannels(ch, 1000,
+    { start: 0, end: 1800, speed: 0.25, ringtoneCap: false }, 1800), RangeError);
+  assert.ok(Date.now() - t0 < 100, "refusal took " + (Date.now() - t0) + "ms");
+  /* With the cap on, the same input renders exactly 30 s. */
+  const capped = Core.renderChannels(ch, 1000,
+    { start: 0, end: 1800, speed: 0.25, ringtoneCap: true, normalize: false }, 1800);
+  assert.equal(capped.channels[0].length, 30000);
+});
+test("ringtone cap with reverse keeps the end of the selection", () => {
+  const sr = 1000, ch = new Float32Array(100 * sr);
+  for (let i = 0; i < ch.length; i++) ch[i] = i / ch.length; /* rising ramp */
+  const out = Core.renderChannels([ch], sr,
+    { start: 0, end: 100, reverse: true, ringtoneCap: true, normalize: false,
+      fadeIn: 0, fadeOut: 0 }, 100);
+  assert.equal(out.channels[0].length, 30000);
+  assert.ok(out.channels[0][0] > 0.99, "reversed cap starts at selection end");
+  assert.ok(out.channels[0][29999] > 0.69 && out.channels[0][29999] < 0.71);
+});
+test("render rejects unusable audio clearly", () => {
+  assert.throws(() => Core.renderChannels([], SR, {}, 1), RangeError);
+  assert.throws(() => Core.renderChannels([new Float32Array(0)], SR, {}, 1), RangeError);
+  assert.throws(() => Core.renderChannels(sine(1), 0, {}, 1), RangeError);
+  assert.throws(() => Core.renderChannels(sine(1), NaN, {}, 1), RangeError);
+});
+test("export refuses an empty clip instead of writing a header-only WAV", () => {
+  assert.throws(() => Core.encodeWav([new Float32Array(0)], SR), RangeError);
+  assert.throws(() => Core.encodeWav([], SR), RangeError);
+});
+test("windows reserved filenames are made saveable", () => {
+  for (const n of ["CON", "prn", "Aux", "NUL", "COM1", "lpt9"]) {
+    assert.ok(Core.safeFilename(n).startsWith("arjo-"), n);
+  }
+  assert.equal(Core.safeFilename("Console"), "Console.wav");
+});
+test("demo tone sample rate is clamped", () => {
+  assert.equal(Core.demoTone(10 ** 9).sampleRate, 96000);
+  assert.equal(Core.demoTone(1).sampleRate, 8000);
+});
+test("service worker installs even when binary icons are missing", async () => {
+  const vm = await import("node:vm");
+  const handlers = {};
+  let skipped = false;
+  const cache = {
+    add: async (asset) => { if (/\.(png|ico)$/.test(asset)) throw new Error("404 " + asset); },
+    put: async () => {}
+  };
+  const self = {
+    location: { origin: "https://example.test" },
+    addEventListener: (name, fn) => { handlers[name] = fn; },
+    skipWaiting: async () => { skipped = true; },
+    clients: { claim: async () => {} }
+  };
+  const sandbox = { self, caches: {
+      open: async () => cache, keys: async () => [], delete: async () => true,
+      match: async () => undefined },
+    fetch: async () => { throw new Error("offline"); }, URL, Response, Promise, console };
+  vm.createContext(sandbox);
+  vm.runInContext(fs.readFileSync(path.join(root, "sw.js"), "utf8"), sandbox);
+  let installDone;
+  handlers.install({ waitUntil: (p) => { installDone = p; } });
+  await installDone; /* must resolve despite every icon 404ing */
+  assert.equal(skipped, true);
+  /* Offline fetch of an uncached file answers 503, never rejects. */
+  let responsePromise;
+  handlers.fetch({ request: { method: "GET", url: "https://example.test/nope.png",
+      headers: { has: () => false } },
+    respondWith: (p) => { responsePromise = p; } });
+  const response = await responsePromise;
+  assert.equal(response.status, 503);
+});
+test("local icons and manifest references are valid files", () => {
+  const manifest = JSON.parse(fs.readFileSync(path.join(root, "manifest.webmanifest"), "utf8"));
+  for (const icon of manifest.icons) {
+    const bytes = fs.readFileSync(path.join(root, icon.src));
+    assert.equal(bytes.subarray(1, 4).toString(), "PNG", icon.src);
+    const [w, h] = icon.sizes.split("x").map(Number);
+    assert.equal(bytes.readUInt32BE(16), w, icon.src + " width");
+    assert.equal(bytes.readUInt32BE(20), h, icon.src + " height");
+  }
+  for (const f of ["icon.svg", "favicon.ico", "apple-touch-icon.png", "icon-1024.png"]) {
+    assert.ok(fs.statSync(path.join(root, f)).size > 0, f);
+  }
+});

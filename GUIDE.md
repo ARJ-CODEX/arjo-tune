@@ -61,6 +61,9 @@ setting plus source details on this device only; the audio itself is not
 copied into storage. To continue later, re-import the same file, open
 **Projects**, and choose **Apply settings**. **Delete** can be undone with
 **Undo delete**, and saving over a draft with the same name asks first.
+Drafts stay in sync if ARJO Tune is open in more than one tab, and the
+list keeps at most 60 drafts (saving past that removes the oldest and
+says so).
 If device storage is full, the app says so and changes nothing.
 
 ## 7. Export
@@ -111,6 +114,14 @@ markup into the app.
   dialogs, and Back navigation. Unsaved-edit confirmation appears only when
   settings would actually be lost. See `desktop/README.md`.
 - Reduced-motion system settings are respected throughout the interface.
+
+## Bug reports and contributor credit
+
+A person who submits a valid bug report that A.R.J verifies may opt in to public credit as a development contributor. With explicit consent, the contributor's chosen display name and GitHub profile may be listed in `CONTRIBUTORS.md` and linked from the README or guide.
+
+Credit is never added without both verification and consent. Reporters may remain anonymous or use a pseudonym. Do not include passwords, API keys, private files, personal data, or unredacted security details in a public report. Duplicate, spam, self-promotional, abusive, or unverifiable reports are not eligible for credit.
+
+Contributor credit is recognition only. It does not transfer ownership, copyright, licensing rights, payment rights, or project decision authority. A.R.J remains the owner of this app. A credited contributor may request correction or removal of their public credit. See `CONTRIBUTING.md` for the reporting and opt-in process.
 
 ## License
 

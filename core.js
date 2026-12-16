@@ -111,7 +111,10 @@
   function safeFilename(name, fallback) {
     const base = sanitizeText(name, 80).replace(/\.[a-z0-9]{1,5}$/i, "")
       .replace(/[^a-zA-Z0-9 _-]+/g, "").trim().replace(/\s+/g, "-");
-    return (base || fallback || "arjo-tune") + ".wav";
+    let fileBase = base || fallback || "arjo-tune";
+    /* Windows reserved device names cannot be saved even with .wav. */
+    if (/^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i.test(fileBase)) fileBase = "arjo-" + fileBase;
+    return fileBase + ".wav";
   }
 
   function clampSelection(start, end, duration) {
@@ -243,7 +246,7 @@
      memory independent of clip length (a single whole-clip FFT on a long
      uncapped clip would allocate gigabytes). */
   function convolve(signal, ir) {
-    const out = new Float64Array(signal.length);
+    const out = new Float32Array(signal.length); /* bounded: half the wet-buffer memory */
     if (!signal.length || !ir.length) return out;
     /* Block near the impulse length keeps FFT size ~2x block: fast for
        short clips and still bounded for long ones. */
@@ -334,9 +337,31 @@
   }
 
   function renderChannels(sourceChannels, sampleRate, rawSettings, duration) {
+    if (!Array.isArray(sourceChannels) || !sourceChannels.length ||
+        !sourceChannels[0] || !sourceChannels[0].length ||
+        !Number.isFinite(sampleRate) || sampleRate < 1000 || sampleRate > 384000) {
+      throw new RangeError("No usable audio is loaded.");
+    }
     const s = sanitizeSettings(rawSettings);
     const sel = clampSelection(s.start, s.end || duration, duration);
+    /* Estimate the rendered length BEFORE reverse/speed allocate anything:
+       0.25x on a 30-minute import would otherwise allocate gigabytes and
+       only then hit the 10-minute refusal below. */
+    const trimmedLen = Math.max(0, Math.min(sourceChannels[0].length,
+      Math.ceil(sel.end * sampleRate)) - Math.floor(sel.start * sampleRate));
+    const estLen = Math.floor(trimmedLen / s.speed);
+    if (!s.ringtoneCap && estLen > MAX_RENDER_SECONDS * sampleRate) {
+      throw new RangeError("That selection renders longer than 10 minutes. " +
+        "Shorten the selection, raise Speed, or turn the ringtone cap on.");
+    }
     let out = trimChannels(sourceChannels, sampleRate, sel.start, sel.end);
+    if (s.ringtoneCap && estLen > 30 * sampleRate) {
+      /* Only the first 30 s after speed survives the cap (the last part of
+         the selection when reversed), so keep just the input that can
+         contribute instead of speed-shifting the whole selection. */
+      const keep = Math.ceil(30 * sampleRate * s.speed) + 2;
+      out = out.map((c) => s.reverse ? c.slice(Math.max(0, c.length - keep)) : c.slice(0, keep));
+    }
     if (s.reverse) out = reverseChannels(out);
     out = speedChannels(out, s.speed);
     /* The ringtone cap limits the exported clip, so it applies after speed:
@@ -377,6 +402,7 @@
   function encodeWav(channels, sampleRate) {
     const numCh = Math.max(1, Math.min(2, channels.length));
     const len = channels[0] ? channels[0].length : 0;
+    if (!len) throw new RangeError("Nothing to export: the rendered clip is empty.");
     sampleRate = Math.round(clamp(sampleRate, 1000, 384000));
     const bytesPerSample = 2, blockAlign = numCh * bytesPerSample;
     if (len * blockAlign > 0xffffffff - 36) throw new RangeError("Clip is too large for a WAV file.");
@@ -410,7 +436,7 @@
   }
 
   function demoTone(sampleRate) {
-    const sr = sampleRate || 44100, seconds = 8;
+    const sr = Math.round(clamp(sampleRate || 44100, 8000, 96000)), seconds = 8;
     const left = new Float32Array(sr * seconds), right = new Float32Array(sr * seconds);
     const notes = [261.63, 329.63, 392.0, 523.25, 392.0, 329.63, 440.0, 523.25];
     for (let n = 0; n < notes.length; n++) {

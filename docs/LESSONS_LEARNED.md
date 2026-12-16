@@ -55,3 +55,23 @@ By A.R.J. Decisions, bugs, tests, and reusable lessons for ARJO Tune.
 - Pure-core plus thin-shell structure, honest format claims, settings-only
   drafts, all-settled offline caching, and lifecycle cleanup checklists
   transfer directly to future ARJO applications.
+
+## 1.0.2 re-review lessons
+
+- Estimate output size before allocating: a limit checked after a
+  speed-shift still allows the multi-gigabyte allocation it meant to prevent.
+- Debounced rendering needs a flush before export/play, or the fastest
+  click exports the previous settings.
+- localStorage is shared across tabs: re-read before every mutation and
+  listen for storage events, or tabs silently clobber each other.
+- Preserve corrupt stored data verbatim (first backup wins) before any
+  code path can overwrite it; report cap evictions instead of hiding them.
+- Test the narrowest width (280 px) and a large browser font in every
+  view, and measure touch targets instead of eyeballing them.
+
+## Contributor credit policy
+
+- Verified bug reporters may opt in to public credit by chosen display name and GitHub profile.
+- Never publish contributor credit without both verification and explicit consent; anonymous and pseudonymous reporting must remain available.
+- Keep private data, secrets, and sensitive security details out of public reports and contributor entries.
+- Credit is recognition only and does not change A.R.J ownership, copyright, licensing, payment, or decision authority.

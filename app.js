@@ -18,21 +18,45 @@
     audioCtx: null, sourceNode: null, startedAt: 0, raf: 0,
     recorder: null, recordStream: null, recordChunks: [], recording: false,
     recordPending: false, recordDiscard: false, recordTimer: 0, recordBytes: 0,
-    projects: loadProjects(), pro: false, pendingAction: null, renderTimer: 0,
+    projects: loadProjects(), pro: false, pendingAction: null, renderTimer: 0, renderPending: false, exportUrls: new Map(), closed: false,
     lastDeleted: null, renderError: "", playToken: 0, pauseOffset: 0
   };
 
+  function backupRawProjects(raw) {
+    /* Keep the FIRST backup: a later corrupt write must never overwrite
+       the earliest recoverable copy. */
+    try {
+      if (!localStorage.getItem(LS_PROJECTS + "-backup")) {
+        localStorage.setItem(LS_PROJECTS + "-backup", raw);
+      }
+    } catch { /* storage unavailable: nothing more can be done */ }
+  }
   function loadProjects() {
     let raw = null;
     try { raw = localStorage.getItem(LS_PROJECTS); } catch { return []; }
     if (!raw) return [];
-    try { return Core.sanitizeProjects(JSON.parse(raw)); }
-    catch {
-      /* Preserve corrupt data under a backup key instead of silently
-         discarding it on the next save. */
-      try { localStorage.setItem(LS_PROJECTS + "-backup", raw); } catch { /* noop */ }
-      return [];
-    }
+    try {
+      const parsed = JSON.parse(raw);
+      const clean = Core.sanitizeProjects(parsed);
+      /* Non-array data, or entries sanitization had to drop, are preserved
+         verbatim before any later save can overwrite them. */
+      if (!Array.isArray(parsed) || clean.length < parsed.length) backupRawProjects(raw);
+      return clean;
+    } catch { backupRawProjects(raw); return []; }
+  }
+  /* Multi-tab safety: another tab may have saved/deleted since this tab
+     loaded. Every mutation re-reads storage first so it can never clobber
+     a draft it has not seen. Corrupt storage is backed up, then this
+     tab's in-memory list is the base (the backup keeps the raw bytes). */
+  function freshProjects() {
+    let raw = null;
+    try { raw = localStorage.getItem(LS_PROJECTS); } catch { return state.projects; }
+    if (!raw) return [];
+    try {
+      const parsed = JSON.parse(raw);
+      if (!Array.isArray(parsed)) { backupRawProjects(raw); return state.projects; }
+      return Core.sanitizeProjects(parsed);
+    } catch { backupRawProjects(raw); return state.projects; }
   }
   /* Transactional: persist the candidate list first; only commit it to
      memory when storage accepted it, so a quota failure never diverges
@@ -84,9 +108,16 @@
   /* ---------- rendering ---------- */
   function scheduleRender() {
     clearTimeout(state.renderTimer);
+    state.renderPending = true;
     state.renderTimer = setTimeout(render, 90);
   }
+  /* Export/play/save must never use a stale render from before the last
+     control change still sitting in the debounce window. */
+  function flushRender() {
+    if (state.renderPending) { clearTimeout(state.renderTimer); render(); }
+  }
   function render() {
+    state.renderPending = false;
     if (!state.source) { state.rendered = null; state.renderError = ""; updateTransport(); return null; }
     const wasPlaying = state.playing;
     if (wasPlaying) stopPlayback(false);
@@ -140,8 +171,10 @@
     waveSize = { w: wave.clientWidth || 800, h: wave.clientHeight || 190 };
   }
   measureWave();
+  let waveObserver = null;
   if (typeof ResizeObserver !== "undefined") {
-    new ResizeObserver(() => { measureWave(); peaksCache.buckets = 0; drawWave(); }).observe(wave);
+    waveObserver = new ResizeObserver(() => { measureWave(); peaksCache.buckets = 0; drawWave(); });
+    waveObserver.observe(wave);
   }
   function drawWave(progress) {
     const dpr = Math.min(2, window.devicePixelRatio || 1);
@@ -186,7 +219,7 @@
   }
   wave.addEventListener("pointerdown", (e) => {
     if (!state.source) return;
-    wave.setPointerCapture(e.pointerId);
+    try { wave.setPointerCapture(e.pointerId); } catch { /* pointer already released */ }
     dragStart = waveTime(e);
     state.settings.start = dragStart; state.settings.end = dragStart;
     drawWave();
@@ -198,14 +231,18 @@
     state.settings.end = Math.max(dragStart, t);
     drawWave();
   });
-  wave.addEventListener("pointerup", () => {
+  function finishDrag() {
     if (dragStart === null) return;
     dragStart = null;
     if (state.settings.end - state.settings.start < 0.05) {
       state.settings.end = Math.min(state.source.duration, state.settings.start + 0.05);
     }
     state.dirty = true; syncControls(); scheduleRender(); drawWave();
-  });
+  }
+  wave.addEventListener("pointerup", finishDrag);
+  /* A cancelled/interrupted touch must end the drag, not leave selection
+     following the next pointer move. */
+  wave.addEventListener("pointercancel", finishDrag);
   window.addEventListener("resize", () => { measureWave(); drawWave(); });
 
   /* ---------- playback: one context, always cleaned up ---------- */
@@ -218,6 +255,7 @@
     return state.audioCtx;
   }
   async function startPlayback() {
+    flushRender();
     if (!state.source || state.renderError) return;
     if (!state.rendered) render();
     if (!state.rendered) return;
@@ -279,6 +317,7 @@
 
   /* ---------- loading audio ---------- */
   function setSource(source, name) {
+    if (state.closed) return; /* page hidden/closing: never resurrect */
     stopPlayback(false);
     state.source = { ...source, name: Core.sanitizeText(name, 160) || "Audio" };
     state.settings = { ...Core.DEFAULT_SETTINGS, loop: state.settings.loop,
@@ -292,7 +331,10 @@
     const ctx = ensureContext();
     let decoded;
     try { decoded = await ctx.decodeAudioData(arrayBuffer.slice(0)); }
-    catch { throw new Error("This file's codec cannot be decoded on this device. Try WAV or MP3."); }
+    catch {
+      if (state.closed) return;
+      throw new Error("This file's codec cannot be decoded on this device. Try WAV or MP3.");
+    }
     if (decoded.duration > MAX_DECODED_SECONDS) {
       throw new Error("That audio is longer than 30 minutes. Decoded audio is " +
         "uncompressed in memory, so import a shorter section instead.");
@@ -366,6 +408,7 @@
         if (state.recordDiscard) { stopRecordingTracks(); return; }
         state.recordChunks = []; state.recordBytes = 0;
         const recorder = new MediaRecorder(state.recordStream);
+        let settled = false; /* error is often followed by stop: handle once */
         state.recorder = recorder;
         recorder.ondataavailable = (e) => {
           if (e.data && e.data.size) {
@@ -374,6 +417,7 @@
           }
         };
         recorder.onerror = () => {
+          if (settled) return; settled = true;
           clearTimeout(state.recordTimer);
           state.recording = false; state.recordChunks = []; state.recorder = null;
           $("recordBtn").classList.remove("recording");
@@ -382,6 +426,7 @@
           setStatus("Recording failed and the microphone was released.");
         };
         recorder.onstop = async () => {
+          if (settled) return; settled = true;
           clearTimeout(state.recordTimer);
           state.recording = false;
           $("recordBtn").classList.remove("recording");
@@ -445,7 +490,7 @@
       const del = document.createElement("button"); del.type = "button"; del.className = "ghost danger-text";
       del.textContent = "Delete";
       del.addEventListener("click", () => {
-        const next = state.projects.filter((p) => p.id !== project.id);
+        const next = freshProjects().filter((p) => p.id !== project.id);
         if (!persistProjects(next)) { renderProjects(); return; }
         state.lastDeleted = project;
         renderProjects();
@@ -457,7 +502,17 @@
   }
   $("undoDelete").addEventListener("click", () => {
     if (!state.lastDeleted) return;
-    const restored = Core.sanitizeProjects([state.lastDeleted, ...state.projects]);
+    const base = freshProjects();
+    if (base.some((p) => p.id === state.lastDeleted.id)) {
+      state.projects = base; state.lastDeleted = null; renderProjects();
+      setStatus("That draft was already restored in another tab."); return;
+    }
+    const restored = Core.sanitizeProjects([state.lastDeleted, ...base]);
+    if (!restored.some((p) => p.id === state.lastDeleted.id)) {
+      state.projects = base; renderProjects();
+      setStatus("The draft list is full (60), so the deleted draft cannot be restored yet. Delete another draft first.");
+      return;
+    }
     if (!persistProjects(restored)) return;
     const name = state.lastDeleted.name;
     state.lastDeleted = null;
@@ -465,21 +520,25 @@
   });
   $("saveProject").addEventListener("click", () => {
     if (!state.source) return;
+    flushRender();
     const name = Core.sanitizeText($("projectName").value, 80) || "Untitled ringtone";
     const doSave = () => {
+      const base = freshProjects();
       const project = Core.sanitizeProject({
         id: "p" + Date.now().toString(36) + Math.random().toString(36).slice(2, 8),
         name, sourceName: state.source.name,
         duration: state.source.duration, sampleRate: state.source.sampleRate,
         channels: state.source.channels.length, savedAt: Date.now(), settings: state.settings
       });
-      const next = [project, ...state.projects.filter((p) => p.name !== name)].slice(0, 60);
+      const droppedOldest = base.length >= 60 && !base.some((p) => p.name === name);
+      const next = [project, ...base.filter((p) => p.name !== name)].slice(0, 60);
       if (persistProjects(next)) {
         state.dirty = false; state.lastDeleted = null;
-        renderProjects(); setStatus("Project draft saved: " + name + ".");
+        renderProjects(); setStatus("Project draft saved: " + name + "." +
+          (droppedOldest ? " The oldest draft was removed to keep the 60-draft limit." : ""));
       }
     };
-    if (state.projects.some((p) => p.name === name)) {
+    if (freshProjects().some((p) => p.name === name)) {
       confirmAction("Replace draft?",
         "A draft named \"" + name + "\" already exists. Replace it with the current settings?",
         "Replace draft", doSave);
@@ -488,17 +547,24 @@
 
   /* ---------- export ---------- */
   function exportWav() {
+    flushRender();
     if (!state.source || state.renderError) { if (state.renderError) setStatus(state.renderError); return null; }
     if (!state.rendered) render();
     if (!state.rendered) return null;
-    const buffer = Core.encodeWav(state.rendered, state.source.sampleRate);
+    let buffer;
+    try { buffer = Core.encodeWav(state.rendered, state.source.sampleRate); }
+    catch (err) { setStatus("Export failed: " + err.message); return null; }
     const blob = new Blob([buffer], { type: "audio/wav" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
     a.download = Core.safeFilename($("projectName").value || state.source.name, "arjo-tune-ringtone");
     document.body.appendChild(a); a.click(); a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 4000);
+    /* Keep the URL alive long enough for slow downloads, tracked so
+       cleanup can revoke it instead of leaving a zombie timer/blob. */
+    state.exportUrls.set(url, setTimeout(() => {
+      URL.revokeObjectURL(url); state.exportUrls.delete(url);
+    }, 60000));
     for (const id of ["exportBtn", "exportBtn2"]) { $(id).classList.remove("success-flash"); void $(id).offsetWidth; $(id).classList.add("success-flash"); }
     setStatus("Exported " + a.download + " (" + Core.formatTime(renderedDuration()) +
       ", lossless WAV). Move it to your ringtones folder or pick it in sound settings.");
@@ -524,7 +590,9 @@
     if (state.history.length > 1) { state.history.pop(); showView(state.history[state.history.length - 1], false); }
     else showView("studio", false);
   });
+  let confirmReturnFocus = null;
   function confirmAction(title, text, yesLabel, action) {
+    confirmReturnFocus = document.activeElement;
     state.pendingAction = action;
     $("confirmTitle").textContent = title;
     $("confirmText").textContent = text;
@@ -539,6 +607,8 @@
   }
   function closeConfirm(run) {
     $("confirmBackdrop").hidden = true;
+    if (confirmReturnFocus && confirmReturnFocus.focus) confirmReturnFocus.focus();
+    confirmReturnFocus = null;
     const action = state.pendingAction; state.pendingAction = null;
     if (run && action) action();
   }
@@ -554,16 +624,32 @@
   window.addEventListener("beforeunload", (e) => {
     /* Prompt only here: cleaning up before the user decides would kill
        recording/playback even when they choose to stay. */
-    if (state.dirty) { e.preventDefault(); e.returnValue = ""; }
+    if (state.dirty || state.recording || state.recordPending) { e.preventDefault(); e.returnValue = ""; }
   });
   window.addEventListener("pagehide", cleanup);
+  window.addEventListener("pageshow", (e) => {
+    if (!e.persisted) return; /* restored from back/forward cache */
+    state.closed = false; state.recordDiscard = false;
+    if (waveObserver) waveObserver.observe(wave);
+    measureWave(); drawWave(); updateTransport();
+  });
+  /* Another tab saved/deleted a draft or changed the license: reflect it
+     here instead of showing (and later overwriting) stale state. */
+  window.addEventListener("storage", (e) => {
+    if (e.key === LS_PROJECTS) { state.projects = loadProjects(); renderProjects(); }
+    else if (e.key === LS_LICENSE) refreshPro();
+  });
   document.addEventListener("visibilitychange", () => {
     if (document.hidden && state.recording && state.recorder && state.recorder.state !== "inactive") {
       state.recorder.stop();
     }
   });
   function cleanup() {
+    state.closed = true;
     stopPlayback(false);
+    if (waveObserver) waveObserver.disconnect();
+    for (const [url, timer] of state.exportUrls) { clearTimeout(timer); URL.revokeObjectURL(url); }
+    state.exportUrls.clear();
     state.recordDiscard = true;
     clearTimeout(state.renderTimer);
     clearTimeout(state.recordTimer);

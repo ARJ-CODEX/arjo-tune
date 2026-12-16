@@ -30,7 +30,7 @@ window.ARJOTuneGuide = [
   ]],
   ["6. Save a project draft", [
     "Name the clip and choose Save project draft. Drafts store every edit setting plus source details on this device only. The audio itself is not copied into storage.",
-    "To continue later, re-import the same file, open Projects, and choose Apply settings. Delete can be undone with Undo delete, and saving over a draft with the same name asks for confirmation first. If device storage is full, the app says so and changes nothing."
+    "To continue later, re-import the same file, open Projects, and choose Apply settings. Delete can be undone with Undo delete, and saving over a draft with the same name asks for confirmation first. If device storage is full, the app says so and changes nothing. Drafts stay in sync across open tabs, and the list keeps at most 60 drafts; saving past that removes the oldest and says so."
   ]],
   ["7. Export", [
     "Export WAV writes a lossless 16-bit WAV file. Android and Windows accept WAV for ringtones, notifications, and alarms, and the quality is exact.",
@@ -60,5 +60,6 @@ window.ARJOTuneGuide = [
   ]],
   ["About", [
     "ARJO Tune by A.R.J. Project page: github.com/ARJ-CODEX. Proprietary A.R.J license; see the LICENSE file in the repository."
-  ]]
+  ]],
+  ["Bug reports and contributor credit", ["A person who submits a valid bug report that A.R.J verifies may opt in to public credit as a development contributor. With explicit consent, the chosen display name and GitHub profile may be listed in CONTRIBUTORS.md and linked from the README or guide.", "Credit is never added without both verification and consent. Reporters may remain anonymous or use a pseudonym. Do not include passwords, API keys, private files, personal data, or unredacted security details in a public report. Duplicate, spam, self-promotional, abusive, or unverifiable reports are not eligible for credit.", "Contributor credit is recognition only. It does not transfer ownership, copyright, licensing rights, payment rights, or project decision authority. A.R.J remains the owner of this app. A credited contributor may request correction or removal of their public credit. See CONTRIBUTING.md for the reporting and opt-in process."]]
 ];

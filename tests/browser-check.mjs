@@ -92,7 +92,7 @@ try {
   check("hostile draft name rendered as text", await evalJs(`!document.querySelector('#projectList img') && document.getElementById('projectList').textContent.includes('<img')`));
   // Clean screenshot: replace hostile test draft with a normal one
   await evalJs(`window.__ARJO_TUNE__.showView('studio')`);
-  await evalJs(`(()=>{window.__ARJO_TUNE__.state.projects=[];document.getElementById('projectName').value='Morning ringtone';document.getElementById('saveProject').click();})()`);
+  await evalJs(`(()=>{window.__ARJO_TUNE__.state.projects=[];localStorage.removeItem('arjo-tune-projects-v1');document.getElementById('projectName').value='Morning ringtone';document.getElementById('saveProject').click();})()`);
   await evalJs(`document.querySelector('[data-view="projects"]').click()`);
   await wait(300);
   await shot("screenshot-projects.png");
@@ -205,6 +205,39 @@ try {
     st.settings.start=2;st.settings.end=4;for(let i=0;i<12;i++){st.settings.echo=(i%10)/11;st.settings.reverb=(i%9)/10;st.settings.speed=0.5+(i%6)*0.25;
       st.settings.eqLow=(i%21)-10;window.__ARJO_TUNE__.render();}
     const r=st.rendered;return r&&r[0].every(Number.isFinite)&&(performance.now()-t0)<60000;})()`));
+  // Multi-tab: another tab's draft must appear here and never be clobbered
+  await evalJs(`(()=>{const k='arjo-tune-projects-v1';const list=JSON.parse(localStorage.getItem(k));
+    list.push({id:'othertab1',name:'Other tab draft',sourceName:'x.wav',duration:8,sampleRate:44100,channels:2,savedAt:Date.now(),settings:{}});
+    localStorage.setItem(k,JSON.stringify(list));
+    window.dispatchEvent(new StorageEvent('storage',{key:k}));})()`);
+  await wait(200);
+  check("storage event syncs other-tab draft", await evalJs(`window.__ARJO_TUNE__.state.projects.some(p=>p.name==='Other tab draft')`));
+  await evalJs(`window.__ARJO_TUNE__.showView('studio')`);
+  await evalJs(`(()=>{document.getElementById('projectName').value='This tab draft';document.getElementById('saveProject').click();})()`);
+  await wait(200);
+  check("save in this tab preserves other-tab draft", await evalJs(`(()=>{const l=JSON.parse(localStorage.getItem('arjo-tune-projects-v1'));return l.some(p=>p.name==='Other tab draft')&&l.some(p=>p.name==='This tab draft');})()`));
+  await evalJs(`(()=>{localStorage.removeItem('arjo-tune-license-v1');window.dispatchEvent(new StorageEvent('storage',{key:'arjo-tune-license-v1'}));})()`);
+  await wait(150);
+  check("license removal in other tab syncs", await evalJs(`window.__ARJO_TUNE__.state.pro === false`));
+  // Stale render: export inside the debounce window uses latest settings
+  const staleLen = await evalJs(`(()=>{const st=window.__ARJO_TUNE__.state;st.settings.start=1.25;st.settings.end=4.75;document.getElementById('start').value='1.25';document.getElementById('end').value='4.75';const el=document.getElementById('speed');el.value='0.5';el.dispatchEvent(new Event('input',{bubbles:true}));
+    window.__ARJO_TUNE__.exportWav();return window.__ARJO_TUNE__.state.rendered[0].length;})()`);
+  check("export flushes pending render (no stale audio)", Math.abs(staleLen - 3.5 / 0.5 * 44100) < 4410);
+  await evalJs(`(()=>{const el=document.getElementById('speed');el.value='1.25';el.dispatchEvent(new Event('input',{bubbles:true}));})()`);
+  await wait(400);
+  // Pointer cancel ends the waveform drag
+  await evalJs(`(()=>{const w=document.getElementById('wave');const r=w.getBoundingClientRect();
+    const ev=(t,x)=>new PointerEvent(t,{pointerId:7,clientX:r.left+x,bubbles:true});
+    w.dispatchEvent(ev('pointerdown',r.width*0.2));w.dispatchEvent(ev('pointermove',r.width*0.5));
+    w.dispatchEvent(ev('pointercancel',r.width*0.5));window.__selAfterCancel=window.__ARJO_TUNE__.state.settings.end;
+    w.dispatchEvent(ev('pointermove',r.width*0.9));})()`);
+  await wait(300);
+  check("pointercancel ends drag, selection frozen", await evalJs(`window.__ARJO_TUNE__.state.settings.end === window.__selAfterCancel`));
+  await evalJs(`(()=>{const st=window.__ARJO_TUNE__.state;st.settings.start=1.25;st.settings.end=4.75;window.__ARJO_TUNE__.render();})()`);
+  // Touch targets
+  check("all visible buttons >=44px tall, sliders >=44px", await evalJs(`(()=>{const btns=[...document.querySelectorAll('button,.file-btn')].filter(b=>b.offsetParent!==null);
+    return btns.every(b=>b.getBoundingClientRect().height>=44) &&
+      [...document.querySelectorAll('input[type=range]')].every(r=>r.getBoundingClientRect().height>=44);})()`));
   // Mobile + reduced motion
   await send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
   await send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
@@ -217,10 +250,32 @@ try {
   await send("Emulation.setDeviceMetricsOverride", { width: 320, height: 700, deviceScaleFactor: 2, mobile: true });
   await wait(400);
   check("no horizontal overflow at 320px", await evalJs(`document.documentElement.scrollWidth <= innerWidth + 1`));
+  // Narrowest phones + large browser font + unbroken long text, every view
+  await send("Emulation.setDeviceMetricsOverride", { width: 280, height: 700, deviceScaleFactor: 2, mobile: true });
+  try { await send("Page.setFontSizes", { fontSizes: { standard: 24, fixed: 24 } }); } catch { /* older engines */ }
+  await evalJs(`document.getElementById('status').textContent='x'.repeat(180)`);
+  for (const view of ["studio", "projects", "guide", "pro"]) {
+    await evalJs(`window.__ARJO_TUNE__.showView('${view}')`);
+    await wait(250);
+    check("no overflow at 280px large-font: " + view,
+      await evalJs(`document.documentElement.scrollWidth <= innerWidth + 1`));
+  }
+  try { await send("Page.setFontSizes", { fontSizes: { standard: 16, fixed: 13 } }); } catch {}
+  await evalJs(`window.__ARJO_TUNE__.showView('studio')`);
   // Cleanup: no zombie context/streams
   await evalJs(`window.__ARJO_TUNE__.cleanup()`);
   await wait(300);
   check("cleanup closes audio context", await evalJs(`window.__ARJO_TUNE__.state.audioCtx === null && window.__ARJO_TUNE__.state.recordStream === null`));
+  check("cleanup leaves no export blob URLs", await evalJs(`window.__ARJO_TUNE__.state.exportUrls.size === 0`));
+  // Corrupt storage on reload: backed up verbatim, app still loads
+  await evalJs(`(()=>{localStorage.setItem('arjo-tune-projects-v1','{corrupt!!');localStorage.removeItem('arjo-tune-projects-v1-backup');})()`);
+  await send("Page.navigate", { url: `http://127.0.0.1:${port}/` });
+  await wait(1300);
+  check("corrupt drafts backed up, app loads clean", await evalJs(
+    `localStorage.getItem('arjo-tune-projects-v1-backup') === '{corrupt!!' && window.__ARJO_TUNE__.state.projects.length === 0 && !!document.getElementById('demoBtn')`));
+  await evalJs(`document.getElementById('demoBtn').click()`);
+  await wait(500);
+  check("app fully usable after corrupt-storage reload", await evalJs(`!document.getElementById('exportBtn').disabled`));
   check("no console errors", consoleErrors.length === 0);
   if (consoleErrors.length) console.error(consoleErrors.join("\n"));
 } finally {

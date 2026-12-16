@@ -1,6 +1,38 @@
 # Changelog
 
+## Unreleased
+
+- Added an opt-in contributor-credit policy for verified bug reporters, with consent, privacy, and anti-spam safeguards.
+
+
 All notable changes to ARJO Tune by A.R.J are recorded here.
+
+## 1.0.2
+
+- Multi-tab safety: draft save/delete/undo re-read storage first and a
+  storage-event listener syncs drafts and license state across tabs, so
+  one tab can never silently overwrite another tab's drafts. Corrupt or
+  partially invalid stored drafts are preserved verbatim under a backup
+  key (the first backup is never overwritten) before any save can replace
+  them; restoring a deleted draft into a full 60-draft list is reported
+  instead of silently dropping it, and saving past the limit says the
+  oldest draft was removed.
+- Oversized renders are refused before any large allocation: the rendered
+  length is estimated first, and with the ringtone cap on only the input
+  that can contribute to the first 30 s is speed-shifted. Export and
+  playback flush any pending debounced render, so they never use stale
+  audio from before the last control change; empty exports and Windows
+  reserved filenames (CON, PRN, ...) are handled plainly.
+- Lifecycle: waveform drags end on pointer-cancel, recorder error-then-stop
+  is handled once, export blob URLs are tracked and revoked on cleanup,
+  the resize observer disconnects on page hide and re-attaches on
+  back/forward-cache restore, decoding never resurrects a closing page,
+  and closing while recording asks first.
+- Layout: no horizontal overflow at 280 px or with a large browser font
+  in any view, all touch targets are at least 44 px, and the smallest
+  text was raised for readability. The offline shell answers 503 instead
+  of failing when an uncached file is requested offline, and CI now runs
+  syntax, unit/stress, icon/manifest, and Chromium checks.
 
 ## 1.0.1
 
