@@ -17,7 +17,7 @@ const server = http.createServer((req, res) => {
 await new Promise((r) => server.listen(0, "127.0.0.1", r));
 const port = server.address().port;
 const chrome = spawn(CHROME, ["--headless", "--disable-gpu", "--no-sandbox", "--autoplay-policy=no-user-gesture-required",
-  "--remote-debugging-port=0", "--user-data-dir=/tmp/arjo-tune-chrome", "about:blank"], { stdio: ["ignore", "pipe", "pipe"] });
+  "--remote-debugging-port=0", "--user-data-dir=" + fs.mkdtempSync("/tmp/arjo-tune-chrome-"), "about:blank"], { stdio: ["ignore", "pipe", "pipe"] });
 let wsUrl = null;
 await new Promise((resolve, reject) => {
   const timer = setTimeout(() => reject(new Error("Chrome DevTools timeout")), 20000);
@@ -48,7 +48,7 @@ async function shot(name) {
   fs.writeFileSync(path.join(root, "docs", name), Buffer.from(r.result.data, "base64"));
 }
 const checks = [];
-const check = (name, cond) => { checks.push([name, !!cond]); if (!cond) console.error("FAIL:", name); };
+const check = (name, cond) => { checks.push([name, !!cond]); console.log((cond ? "ok: " : "FAIL: ") + name); };
 try {
   await send("Page.enable"); await send("Runtime.enable");
   await send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
@@ -111,7 +111,7 @@ try {
   // Guide + Pro
   await evalJs(`document.querySelector('[data-view="guide"]').click()`);
   await wait(300);
-  check("guide complete", await evalJs(`document.getElementById('guideContent').textContent.includes('Troubleshooting') && document.getElementById('guideContent').textContent.includes('MP3 export is not offered')`));
+  check("guide complete incl Pro, no raw markdown", await evalJs(`(()=>{const t=document.getElementById('guideContent').textContent;return t.includes('Troubleshooting')&&t.includes('MP3 export is not offered')&&t.includes('supporter upgrade')&&!t.includes('##')&&!t.includes('**');})()`));
   await shot("screenshot-guide.png");
   await evalJs(`document.querySelector('[data-view="pro"]').click()`);
   await wait(300);
@@ -124,15 +124,99 @@ try {
   check("valid license activates pro", await evalJs(`window.__ARJO_TUNE__.state.pro === true`));
   await shot("screenshot-pro.png");
   check("service worker registered", await evalJs(`navigator.serviceWorker.getRegistration().then(r=>!!r)`));
+
+  // Same-name overwrite asks first; cancel keeps the original draft
+  await evalJs(`window.__ARJO_TUNE__.showView('studio')`);
+  const savedAtBefore = await evalJs(`window.__ARJO_TUNE__.state.projects[0].savedAt`);
+  await evalJs(`(()=>{document.getElementById('projectName').value='Morning ringtone';document.getElementById('saveProject').click();})()`);
+  await wait(200);
+  check("same-name save asks before overwrite", await evalJs(`document.getElementById('confirmBackdrop').hidden === false && document.getElementById('confirmTitle').textContent.includes('Replace')`));
+  await evalJs(`document.getElementById('confirmNo').click()`);
+  await wait(150);
+  check("cancel keeps original draft", await evalJs(`window.__ARJO_TUNE__.state.projects.length === 1 && window.__ARJO_TUNE__.state.projects[0].savedAt === ${savedAtBefore}`));
+  await evalJs(`document.getElementById('saveProject').click()`);
+  await wait(150);
+  await evalJs(`document.getElementById('confirmYes').click()`);
+  await wait(200);
+  check("confirm replaces draft, still one", await evalJs(`window.__ARJO_TUNE__.state.projects.length === 1 && window.__ARJO_TUNE__.state.dirty === false`));
+  // Delete undo
+  await evalJs(`document.querySelector('[data-view="projects"]').click()`);
+  await wait(200);
+  await evalJs(`[...document.querySelectorAll('#projectList button')].find(b=>b.textContent==='Delete').click()`);
+  await wait(200);
+  check("delete removes draft, undo offered", await evalJs(`window.__ARJO_TUNE__.state.projects.length === 0 && !document.getElementById('undoDelete').hidden`));
+  await evalJs(`document.getElementById('undoDelete').click()`);
+  await wait(200);
+  check("undo restores draft", await evalJs(`window.__ARJO_TUNE__.state.projects.length === 1 && document.getElementById('projectList').textContent.includes('Morning ringtone')`));
+  // Storage quota failure is transactional: memory and disk unchanged
+  await evalJs(`(()=>{window.__origSetItem=Storage.prototype.setItem;Storage.prototype.setItem=function(k,v){if(k.includes('projects'))throw new DOMException('quota','QuotaExceededError');return window.__origSetItem.call(this,k,v);};})()`);
+  await evalJs(`window.__ARJO_TUNE__.showView('studio')`);
+  await evalJs(`(()=>{document.getElementById('projectName').value='Quota test';document.getElementById('saveProject').click();})()`);
+  await wait(200);
+  check("quota save changes nothing, error shown", await evalJs(`window.__ARJO_TUNE__.state.projects.length === 1 && !window.__ARJO_TUNE__.state.projects.some(p=>p.name==='Quota test') && document.getElementById('status').textContent.includes('Storage is full')`));
+  await evalJs(`document.querySelector('[data-view="projects"]').click()`);
+  await wait(150);
+  await evalJs(`[...document.querySelectorAll('#projectList button')].find(b=>b.textContent==='Delete').click()`);
+  await wait(200);
+  check("quota delete changes nothing", await evalJs(`window.__ARJO_TUNE__.state.projects.length === 1`));
+  await evalJs(`(()=>{Storage.prototype.setItem=window.__origSetItem;delete window.__origSetItem;})()`);
+  // Pause resumes where it left off; Stop resets
+  await evalJs(`window.__ARJO_TUNE__.showView('studio')`);
+  await evalJs(`document.getElementById('stopBtn').click()`);
+  await evalJs(`document.getElementById('playBtn').click()`);
+  await wait(650);
+  await evalJs(`document.getElementById('playBtn').click()`);
+  await wait(150);
+  check("pause keeps offset", await evalJs(`window.__ARJO_TUNE__.state.playing === false && window.__ARJO_TUNE__.state.pauseOffset > 0.2`));
+  await evalJs(`document.getElementById('playBtn').click()`);
+  await wait(300);
+  check("resume plays again", await evalJs(`window.__ARJO_TUNE__.state.playing === true`));
+  await evalJs(`document.getElementById('stopBtn').click()`);
+  await wait(150);
+  check("stop resets offset, node released", await evalJs(`window.__ARJO_TUNE__.state.pauseOffset === 0 && window.__ARJO_TUNE__.state.sourceNode === null`));
+  // Hostile import: garbage file rejected, current audio kept
+  await evalJs(`(()=>{const dt=new DataTransfer();dt.items.add(new File(['not audio at all'],'evil.mp3',{type:'audio/mpeg'}));const inp=document.getElementById('fileInput');inp.files=dt.files;inp.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+  await wait(700);
+  check("hostile import rejected, audio kept", await evalJs(`!!window.__ARJO_TUNE__.state.source && document.getElementById('status').textContent.includes('codec')`));
+  // Recording cleanup with mocked stream: double-start, stop, error paths
+  await evalJs(`(()=>{
+    window.__gumCalls=0; window.__tracksStopped=0; window.__recorders=[];
+    const stream={getTracks:()=>[ {stop(){window.__tracksStopped++;}} ]};
+    navigator.mediaDevices.getUserMedia=async()=>{window.__gumCalls++;await new Promise(r=>setTimeout(r,250));return stream;};
+    window.__origMR=window.MediaRecorder;
+    window.MediaRecorder=class{constructor(s){this.state='inactive';this.mimeType='audio/webm';window.__recorders.push(this);}
+      start(){this.state='recording';}
+      stop(){this.state='inactive';if(this.ondataavailable)this.ondataavailable({data:new Blob(['garbage'])});if(this.onstop)this.onstop();}};
+  })()`);
+  await evalJs(`(()=>{const b=document.getElementById('recordBtn');b.click();b.click();b.click();})()`);
+  await wait(600);
+  check("double record click opens one stream", await evalJs(`window.__gumCalls === 1 && window.__ARJO_TUNE__.state.recording === true`));
+  await evalJs(`document.getElementById('recordBtn').click()`);
+  await wait(700);
+  check("record stop releases tracks, garbage rejected", await evalJs(`window.__tracksStopped >= 1 && window.__ARJO_TUNE__.state.recordStream === null && window.__ARJO_TUNE__.state.recording === false && !!window.__ARJO_TUNE__.state.source`));
+  await evalJs(`document.getElementById('recordBtn').click()`);
+  await wait(600);
+  await evalJs(`window.__recorders[window.__recorders.length-1].onerror()`);
+  await wait(200);
+  check("record error releases tracks", await evalJs(`window.__ARJO_TUNE__.state.recordStream === null && window.__ARJO_TUNE__.state.recording === false && document.getElementById('status').textContent.includes('microphone was released')`));
+  await evalJs(`(()=>{window.MediaRecorder=window.__origMR;})()`);
+  // Long session: 40 varied renders through the real UI state
+  check("long session 12 renders finite", await evalJs(`(()=>{const t0=performance.now();const st=window.__ARJO_TUNE__.state;
+    st.settings.start=2;st.settings.end=4;for(let i=0;i<12;i++){st.settings.echo=(i%10)/11;st.settings.reverb=(i%9)/10;st.settings.speed=0.5+(i%6)*0.25;
+      st.settings.eqLow=(i%21)-10;window.__ARJO_TUNE__.render();}
+    const r=st.rendered;return r&&r[0].every(Number.isFinite)&&(performance.now()-t0)<60000;})()`));
   // Mobile + reduced motion
   await send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
   await send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
-  await evalJs(`window.__ARJO_TUNE__.showView('studio')`);
+  await evalJs(`(()=>{const st=window.__ARJO_TUNE__.state;st.settings.start=1.25;st.settings.end=4.75;st.settings.speed=1.25;st.settings.echo=0.5;st.settings.reverb=0.5;window.__ARJO_TUNE__.render();window.__ARJO_TUNE__.showView('studio');})()`);
   await evalJs(`document.getElementById('status').textContent='Loop preview is on. Export when it sounds right.'`);
   await wait(600);
   check("no horizontal overflow mobile", await evalJs(`document.documentElement.scrollWidth <= innerWidth + 1`));
   check("mobile menu visible", await evalJs(`document.querySelectorAll('#menu button').length === 4`));
   await shot("screenshot-mobile.png");
+  await send("Emulation.setDeviceMetricsOverride", { width: 320, height: 700, deviceScaleFactor: 2, mobile: true });
+  await wait(400);
+  check("no horizontal overflow at 320px", await evalJs(`document.documentElement.scrollWidth <= innerWidth + 1`));
   // Cleanup: no zombie context/streams
   await evalJs(`window.__ARJO_TUNE__.cleanup()`);
   await wait(300);

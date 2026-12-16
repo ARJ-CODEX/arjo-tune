@@ -99,9 +99,15 @@
 
   function formatTime(sec) {
     if (!isNum(sec) || sec < 0) sec = 0;
-    const m = Math.floor(sec / 60), s = sec - m * 60;
+    /* Round to centiseconds first so 59.999 shows 1:00.00, never 0:60.00. */
+    const totalCs = Math.round(sec * 100);
+    const m = Math.floor(totalCs / 6000);
+    const s = (totalCs - m * 6000) / 100;
     return m + ":" + s.toFixed(2).padStart(5, "0");
   }
+  /* Sample clamp: non-finite samples become silence, never full-scale. */
+  const clampSample = (v) => Number.isFinite(v) ? Math.min(1, Math.max(-1, v)) : 0;
+  const MAX_RENDER_SECONDS = 600;
   function safeFilename(name, fallback) {
     const base = sanitizeText(name, 80).replace(/\.[a-z0-9]{1,5}$/i, "")
       .replace(/[^a-zA-Z0-9 _-]+/g, "").trim().replace(/\s+/g, "-");
@@ -121,7 +127,7 @@
   function peakOf(channels) {
     let peak = 0;
     for (const ch of channels) for (let i = 0; i < ch.length; i++) {
-      const a = Math.abs(ch[i]); if (a > peak) peak = a;
+      const a = Math.abs(ch[i]); if (Number.isFinite(a) && a > peak) peak = a;
     }
     return peak;
   }
@@ -138,7 +144,7 @@
     const rate = clamp(speed, 0.25, 3);
     if (Math.abs(rate - 1) < 1e-6) return copyChannels(channels);
     return channels.map((c) => {
-      const outLen = Math.max(1, Math.floor(c.length / rate));
+      const outLen = c.length ? Math.max(1, Math.floor(c.length / rate)) : 0;
       const out = new Float32Array(outLen);
       for (let i = 0; i < outLen; i++) {
         const pos = i * rate, idx = Math.floor(pos), frac = pos - idx;
@@ -150,8 +156,14 @@
   }
   function applyFades(channels, sampleRate, fadeIn, fadeOut) {
     const len = channels[0] ? channels[0].length : 0;
-    const fi = Math.min(len, Math.round(clamp(fadeIn, 0, 10) * sampleRate));
-    const fo = Math.min(len, Math.round(clamp(fadeOut, 0, 10) * sampleRate));
+    let fi = Math.min(len, Math.round(clamp(fadeIn, 0, 10) * sampleRate));
+    let fo = Math.min(len, Math.round(clamp(fadeOut, 0, 10) * sampleRate));
+    /* Overlapping fades on a short clip scale down proportionally instead
+       of multiplying through each other and crushing the middle. */
+    if (fi + fo > len && fi + fo > 0) {
+      const scale = len / (fi + fo);
+      fi = Math.floor(fi * scale); fo = Math.floor(fo * scale);
+    }
     for (const ch of channels) {
       for (let i = 0; i < fi; i++) ch[i] *= (i + 1) / (fi + 1);
       for (let i = 0; i < fo; i++) ch[len - 1 - i] *= (i + 1) / (fo + 1);
@@ -162,10 +174,15 @@
     let factor = Math.pow(10, clamp(gainDb, -24, 24) / 20);
     if (normalize) {
       const peak = peakOf(channels);
-      if (peak > 0.0001) factor *= 0.95 / peak;
+      if (peak > 0.001) {
+        /* Cap the normalize boost at +24 dB so near-silence is not blown up,
+           and cap the combined factor so normalize + gain never hard-clips. */
+        factor *= Math.min(0.95 / peak, Math.pow(10, 24 / 20));
+        if (peak * factor > 0.99) factor = 0.99 / peak;
+      }
     }
     for (const ch of channels) for (let i = 0; i < ch.length; i++) {
-      ch[i] = clamp(ch[i] * factor, -1, 1);
+      ch[i] = clampSample(ch[i] * factor);
     }
     return channels;
   }
@@ -177,7 +194,7 @@
     return channels.map((c) => {
       const out = Float32Array.from(c);
       for (let i = delay; i < out.length; i++) out[i] += out[i - delay] * feedback;
-      for (let i = 0; i < out.length; i++) out[i] = clamp(out[i] * (1 - mix * 0.25), -1, 1);
+      for (let i = 0; i < out.length; i++) out[i] = clampSample(out[i] * (1 - mix * 0.25));
       return out;
     });
   }
@@ -200,8 +217,8 @@
       for (; j & bit; bit >>= 1) j ^= bit;
       j ^= bit;
       if (i < j) {
-        [re[i], re[j]] = [re[j], re[i]];
-        [im[i], im[j]] = [im[j], im[i]];
+        let t = re[i]; re[i] = re[j]; re[j] = t;
+        t = im[i]; im[i] = im[j]; im[j] = t;
       }
     }
     for (let len = 2; len <= n; len <<= 1) {
@@ -220,21 +237,36 @@
         }
       }
     }
-    if (invert) for (let i = 0; i < n; i++) { re[i] /= n; im[i] /= n; }
+    if (invert) { const inv = 1 / n; for (let i = 0; i < n; i++) { re[i] *= inv; im[i] *= inv; } }
   }
+  /* Overlap-add FFT convolution in bounded blocks: exact convolution with
+     memory independent of clip length (a single whole-clip FFT on a long
+     uncapped clip would allocate gigabytes). */
   function convolve(signal, ir) {
+    const out = new Float64Array(signal.length);
+    if (!signal.length || !ir.length) return out;
+    /* Block near the impulse length keeps FFT size ~2x block: fast for
+       short clips and still bounded for long ones. */
+    let BLOCK = 32768;
+    while (BLOCK < ir.length && BLOCK < 262144) BLOCK <<= 1;
     let size = 1;
-    while (size < signal.length + ir.length) size <<= 1;
-    const sr = new Float64Array(size), si = new Float64Array(size);
+    while (size < BLOCK + ir.length) size <<= 1;
     const hr = new Float64Array(size), hi = new Float64Array(size);
-    sr.set(signal); hr.set(ir);
-    fft(sr, si, false); fft(hr, hi, false);
-    for (let i = 0; i < size; i++) {
-      const r = sr[i] * hr[i] - si[i] * hi[i];
-      si[i] = sr[i] * hi[i] + si[i] * hr[i]; sr[i] = r;
+    hr.set(ir); fft(hr, hi, false);
+    for (let start = 0; start < signal.length; start += BLOCK) {
+      const take = Math.min(BLOCK, signal.length - start);
+      const sr = new Float64Array(size), si = new Float64Array(size);
+      for (let i = 0; i < take; i++) sr[i] = Number.isFinite(signal[start + i]) ? signal[start + i] : 0;
+      fft(sr, si, false);
+      for (let i = 0; i < size; i++) {
+        const r = sr[i] * hr[i] - si[i] * hi[i];
+        si[i] = sr[i] * hi[i] + si[i] * hr[i]; sr[i] = r;
+      }
+      fft(sr, si, true);
+      const limit = Math.min(signal.length, start + take + ir.length - 1);
+      for (let i = start; i < limit; i++) out[i] += sr[i - start];
     }
-    fft(sr, si, true);
-    return sr.slice(0, signal.length);
+    return out;
   }
   function applyReverb(channels, sampleRate, amount) {
     const mix = clamp(amount, 0, 0.9);
@@ -247,7 +279,7 @@
     return channels.map((c) => {
       const wet = convolve(c, ir); // FFT convolution, exact and fast
       const out = new Float32Array(c.length);
-      for (let i = 0; i < c.length; i++) out[i] = clamp(c[i] * (1 - mix * 0.35) + wet[i] * mix, -1, 1);
+      for (let i = 0; i < c.length; i++) out[i] = clampSample(c[i] * (1 - mix * 0.35) + wet[i] * mix);
       return out;
     });
   }
@@ -305,12 +337,18 @@
     const s = sanitizeSettings(rawSettings);
     const sel = clampSelection(s.start, s.end || duration, duration);
     let out = trimChannels(sourceChannels, sampleRate, sel.start, sel.end);
+    if (s.reverse) out = reverseChannels(out);
+    out = speedChannels(out, s.speed);
+    /* The ringtone cap limits the exported clip, so it applies after speed:
+       0.25x must not turn a 30 s cap into a 120 s export. */
     if (s.ringtoneCap) {
       const maxLen = Math.floor(30 * sampleRate);
       if (out[0] && out[0].length > maxLen) out = out.map((c) => c.slice(0, maxLen));
     }
-    if (s.reverse) out = reverseChannels(out);
-    out = speedChannels(out, s.speed);
+    if (out[0] && out[0].length > MAX_RENDER_SECONDS * sampleRate) {
+      throw new RangeError("That selection renders longer than 10 minutes. " +
+        "Shorten the selection, raise Speed, or turn the ringtone cap on.");
+    }
     out = applyFiltersEq(out, sampleRate, s);
     out = applyEcho(out, sampleRate, s.echo, s.echoDelay);
     out = applyReverb(out, sampleRate, s.reverb);
@@ -329,7 +367,7 @@
       const a = Math.floor(b * per), z = Math.max(a + 1, Math.floor((b + 1) * per));
       let peak = 0;
       for (const ch of channels) for (let i = a; i < Math.min(z, len); i++) {
-        const v = Math.abs(ch[i]); if (v > peak) peak = v;
+        const v = Math.abs(ch[i]); if (Number.isFinite(v) && v > peak) peak = v;
       }
       peaks[b] = peak;
     }
@@ -339,7 +377,9 @@
   function encodeWav(channels, sampleRate) {
     const numCh = Math.max(1, Math.min(2, channels.length));
     const len = channels[0] ? channels[0].length : 0;
+    sampleRate = Math.round(clamp(sampleRate, 1000, 384000));
     const bytesPerSample = 2, blockAlign = numCh * bytesPerSample;
+    if (len * blockAlign > 0xffffffff - 36) throw new RangeError("Clip is too large for a WAV file.");
     const buffer = new ArrayBuffer(44 + len * blockAlign);
     const view = new DataView(buffer);
     const writeStr = (off, str) => { for (let i = 0; i < str.length; i++) view.setUint8(off + i, str.charCodeAt(i)); };
@@ -352,7 +392,7 @@
     writeStr(36, "data"); view.setUint32(40, len * blockAlign, true);
     let off = 44;
     for (let i = 0; i < len; i++) for (let c = 0; c < numCh; c++) {
-      const v = clamp(channels[c][i] || 0, -1, 1);
+      const v = clampSample(channels[c][i] || 0);
       view.setInt16(off, Math.round(v < 0 ? v * 32768 : v * 32767), true);
       off += 2;
     }
@@ -388,7 +428,7 @@
   const api = {
     clamp, DEFAULT_SETTINGS, sanitizeSettings, sanitizeText, sanitizeProject,
     sanitizeProjects, validateLicenseKey, makeLicenseKey, formatTime,
-    safeFilename, clampSelection, peakOf, trimChannels, reverseChannels,
+    safeFilename, clampSelection, clampSample, MAX_RENDER_SECONDS, peakOf, trimChannels, reverseChannels,
     speedChannels, applyFades, applyGainNormalize, applyEcho, makeImpulse,
     applyReverb, convolve, biquadCoeffs, applyBiquad, renderChannels, waveformPeaks,
     encodeWav, parseWavHeader, demoTone

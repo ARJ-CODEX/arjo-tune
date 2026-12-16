@@ -53,7 +53,7 @@
           <canvas id="wave" height="190" aria-label="Waveform. Drag to select the part to keep." role="img"></canvas>
           <div class="wave-empty" id="waveEmpty">
             <strong>Your waveform appears here</strong>
-            <span>Drag across it to choose the exact part to keep. Numeric start and end fields below give sample-level control.</span>
+            <span>Drag across it to choose the exact part to keep. Numeric start and end fields below give millisecond control.</span>
           </div>
         </div>
         <div class="transport">
@@ -64,8 +64,8 @@
           <span class="time" id="timeLabel">0:00.00 / 0:00.00</span>
         </div>
         <div class="grid sel-grid">
-          <label>Selection start (s)<input type="number" id="start" min="0" step="0.01" value="0"></label>
-          <label>Selection end (s)<input type="number" id="end" min="0" step="0.01" value="0"></label>
+          <label>Selection start (s)<input type="number" id="start" min="0" step="0.001" value="0"></label>
+          <label>Selection end (s)<input type="number" id="end" min="0" step="0.001" value="0"></label>
           <button type="button" id="selectAll" class="ghost">Select all</button>
           <button type="button" id="preset15" class="ghost">First 15 s</button>
           <button type="button" id="preset30" class="ghost">First 30 s</button>
@@ -120,7 +120,8 @@
     <section id="view-projects" class="view" aria-label="Projects">
       <div class="panel">
         <h2>Project drafts</h2>
-        <p class="hint">Drafts store edit settings and source details on this device only. Audio itself is not stored, so re-import the same file, then apply a draft to restore every setting exactly.</p>
+        <p class="hint">Drafts store edit settings and source details on this device only. Audio itself is not stored, so re-import the same file, then apply a draft to restore every setting exactly. Deleting a draft can be undone, and saving over a draft with the same name asks first.</p>
+        <button type="button" id="undoDelete" class="ghost gold" hidden>Undo delete</button>
         <div id="projectList" class="project-list"></div>
         <p id="projectEmpty" class="empty">No drafts yet. Shape a clip in the Studio, name it, and choose Save project draft.</p>
       </div>

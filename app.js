@@ -6,6 +6,9 @@
   const LS_PROJECTS = "arjo-tune-projects-v1";
   const LS_LICENSE = "arjo-tune-license-v1";
   const MAX_FILE_BYTES = 120 * 1024 * 1024;
+  const MAX_DECODED_SECONDS = 1800; /* 30 min: decoded audio is uncompressed */
+  const MAX_RECORD_SECONDS = 600;
+  const MAX_RECORD_BYTES = 80 * 1024 * 1024;
 
   const state = {
     view: "studio", history: ["studio"],
@@ -14,16 +17,31 @@
     rendered: null, dirty: false, playing: false,
     audioCtx: null, sourceNode: null, startedAt: 0, raf: 0,
     recorder: null, recordStream: null, recordChunks: [], recording: false,
-    projects: loadProjects(), pro: false, pendingAction: null, renderTimer: 0
+    recordPending: false, recordDiscard: false, recordTimer: 0, recordBytes: 0,
+    projects: loadProjects(), pro: false, pendingAction: null, renderTimer: 0,
+    lastDeleted: null, renderError: "", playToken: 0, pauseOffset: 0
   };
 
   function loadProjects() {
-    try { return Core.sanitizeProjects(JSON.parse(localStorage.getItem(LS_PROJECTS) || "[]")); }
-    catch { return []; }
+    let raw = null;
+    try { raw = localStorage.getItem(LS_PROJECTS); } catch { return []; }
+    if (!raw) return [];
+    try { return Core.sanitizeProjects(JSON.parse(raw)); }
+    catch {
+      /* Preserve corrupt data under a backup key instead of silently
+         discarding it on the next save. */
+      try { localStorage.setItem(LS_PROJECTS + "-backup", raw); } catch { /* noop */ }
+      return [];
+    }
   }
-  function saveProjects() {
-    try { localStorage.setItem(LS_PROJECTS, JSON.stringify(state.projects)); return true; }
-    catch { setStatus("Storage is full or unavailable; the draft could not be saved."); return false; }
+  /* Transactional: persist the candidate list first; only commit it to
+     memory when storage accepted it, so a quota failure never diverges
+     memory from disk or silently drops an overwritten/deleted draft. */
+  function persistProjects(next) {
+    try { localStorage.setItem(LS_PROJECTS, JSON.stringify(next)); }
+    catch { setStatus("Storage is full or unavailable; nothing was changed."); return false; }
+    state.projects = next;
+    return true;
   }
   function setStatus(msg) {
     const el = $("status"); el.textContent = msg;
@@ -46,8 +64,8 @@
   function syncControls() {
     for (const id of sliders) { $(id).value = state.settings[id]; $(id + "Out").textContent = labels[id](Number(state.settings[id])); }
     for (const id of checks) $(id).checked = !!state.settings[id];
-    $("start").value = state.settings.start.toFixed(2);
-    $("end").value = state.settings.end.toFixed(2);
+    $("start").value = state.settings.start.toFixed(3);
+    $("end").value = state.settings.end.toFixed(3);
   }
   function readControls(markDirty) {
     for (const id of sliders) state.settings[id] = Number($(id).value);
@@ -69,16 +87,27 @@
     state.renderTimer = setTimeout(render, 90);
   }
   function render() {
-    if (!state.source) { state.rendered = null; updateTransport(); return null; }
+    if (!state.source) { state.rendered = null; state.renderError = ""; updateTransport(); return null; }
     const wasPlaying = state.playing;
     if (wasPlaying) stopPlayback(false);
-    const result = Core.renderChannels(state.source.channels, state.source.sampleRate,
-      state.settings, state.source.duration);
+    state.pauseOffset = 0;
+    let result;
+    try {
+      result = Core.renderChannels(state.source.channels, state.source.sampleRate,
+        state.settings, state.source.duration);
+    } catch (err) {
+      state.rendered = null; state.renderError = err.message;
+      updateTransport(); setStatus(err.message);
+      return null;
+    }
+    state.renderError = "";
     state.rendered = result.channels;
     state.settings.start = result.selection.start;
     state.settings.end = result.selection.end;
+    $("start").value = state.settings.start.toFixed(3);
+    $("end").value = state.settings.end.toFixed(3);
     updateTransport();
-    if (wasPlaying) startPlayback();
+    if (wasPlaying) startPlayback().catch((err) => setStatus("Playback failed: " + err.message));
     return state.rendered;
   }
   function renderedDuration() {
@@ -87,7 +116,9 @@
   }
   function updateTransport() {
     const has = !!state.source;
-    for (const id of ["playBtn","stopBtn","exportBtn","exportBtn2","saveProject","clearBtn"]) $(id).disabled = !has;
+    const canRender = has && !state.renderError;
+    for (const id of ["playBtn","stopBtn","exportBtn","exportBtn2"]) $(id).disabled = !canRender;
+    for (const id of ["saveProject","clearBtn"]) $(id).disabled = !has;
     $("playBtn").innerHTML = state.playing ? "&#10073;&#10073;" : "&#9654;";
     $("playBtn").classList.toggle("playing", state.playing);
     document.querySelector(".wave-wrap").classList.toggle("loaded", has);
@@ -187,19 +218,32 @@
     return state.audioCtx;
   }
   async function startPlayback() {
-    if (!state.source) return;
+    if (!state.source || state.renderError) return;
     if (!state.rendered) render();
+    if (!state.rendered) return;
+    const token = ++state.playToken;
     const ctx = ensureContext();
     if (ctx.state === "suspended") await ctx.resume();
+    if (token !== state.playToken) return; /* a newer start/stop won the race */
     stopNode();
     const buffer = ctx.createBuffer(state.rendered.length, state.rendered[0].length, state.source.sampleRate);
     state.rendered.forEach((ch, i) => buffer.copyToChannel(ch, i));
     const node = ctx.createBufferSource();
     node.buffer = buffer; node.loop = !!state.settings.loop;
     node.connect(ctx.destination);
-    node.onended = () => { if (state.sourceNode === node && !node.loop) { state.playing = false; cancelAnimationFrame(state.raf); updateTransport(); drawWave(); } };
-    state.sourceNode = node; state.startedAt = ctx.currentTime; state.playing = true;
-    node.start(); updateTransport(); tickProgress();
+    node.onended = () => { if (state.sourceNode === node && !node.loop) { state.playing = false; state.pauseOffset = 0; cancelAnimationFrame(state.raf); updateTransport(); drawWave(); } };
+    const dur = renderedDuration() || 0;
+    const offset = dur > 0 ? state.pauseOffset % dur : 0;
+    state.sourceNode = node; state.startedAt = ctx.currentTime - offset; state.playing = true;
+    node.start(0, offset); updateTransport(); tickProgress();
+  }
+  function pausePlayback() {
+    if (state.playing && state.audioCtx) {
+      const dur = renderedDuration() || 1;
+      let p = state.audioCtx.currentTime - state.startedAt;
+      state.pauseOffset = state.settings.loop ? p % dur : Math.min(p, dur);
+    }
+    stopPlayback();
   }
   function tickProgress() {
     cancelAnimationFrame(state.raf);
@@ -214,6 +258,7 @@
     state.raf = requestAnimationFrame(step);
   }
   function stopNode() {
+    state.playToken++;
     if (state.sourceNode) {
       try { state.sourceNode.onended = null; state.sourceNode.stop(); } catch { /* already stopped */ }
       try { state.sourceNode.disconnect(); } catch { /* already disconnected */ }
@@ -226,11 +271,11 @@
   }
   $("playBtn").addEventListener("click", async () => {
     try {
-      if (state.playing) { stopPlayback(); setStatus("Preview paused."); }
+      if (state.playing) { pausePlayback(); setStatus("Preview paused. Play resumes where you left off."); }
       else { await startPlayback(); setStatus("Playing processed preview" + (state.settings.loop ? " (looping)." : ".")); }
     } catch (err) { setStatus("Playback failed: " + err.message); }
   });
-  $("stopBtn").addEventListener("click", () => { stopPlayback(); setStatus("Preview stopped."); });
+  $("stopBtn").addEventListener("click", () => { state.pauseOffset = 0; stopPlayback(); setStatus("Preview stopped."); });
 
   /* ---------- loading audio ---------- */
   function setSource(source, name) {
@@ -238,7 +283,7 @@
     state.source = { ...source, name: Core.sanitizeText(name, 160) || "Audio" };
     state.settings = { ...Core.DEFAULT_SETTINGS, loop: state.settings.loop,
       ringtoneCap: state.settings.ringtoneCap, start: 0, end: source.duration };
-    state.dirty = false;
+    state.dirty = false; state.pauseOffset = 0; state.renderError = "";
     if (!$("projectName").value) $("projectName").value = state.source.name.replace(/\.[a-z0-9]+$/i, "");
     syncControls(); render(); drawWave();
     setStatus("Loaded " + state.source.name + ". Drag the waveform or adjust the controls, then export.");
@@ -248,6 +293,10 @@
     let decoded;
     try { decoded = await ctx.decodeAudioData(arrayBuffer.slice(0)); }
     catch { throw new Error("This file's codec cannot be decoded on this device. Try WAV or MP3."); }
+    if (decoded.duration > MAX_DECODED_SECONDS) {
+      throw new Error("That audio is longer than 30 minutes. Decoded audio is " +
+        "uncompressed in memory, so import a shorter section instead.");
+    }
     const channels = [];
     for (let i = 0; i < Math.min(2, decoded.numberOfChannels); i++) {
       channels.push(Float32Array.from(decoded.getChannelData(i)));
@@ -304,43 +353,69 @@
     }
   }
   $("recordBtn").addEventListener("click", async () => {
+    if (state.recordPending) return; /* permission prompt already open: no second stream */
     if (state.recording) { if (state.recorder && state.recorder.state !== "inactive") state.recorder.stop(); return; }
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || typeof MediaRecorder === "undefined") {
       setStatus("Recording is not available here. It needs microphone permission in a secure context.");
       return;
     }
     const begin = async () => {
+      state.recordPending = true; state.recordDiscard = false;
       try {
         state.recordStream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        state.recordChunks = [];
-        state.recorder = new MediaRecorder(state.recordStream);
-        state.recorder.ondataavailable = (e) => { if (e.data && e.data.size) state.recordChunks.push(e.data); };
-        state.recorder.onstop = async () => {
+        if (state.recordDiscard) { stopRecordingTracks(); return; }
+        state.recordChunks = []; state.recordBytes = 0;
+        const recorder = new MediaRecorder(state.recordStream);
+        state.recorder = recorder;
+        recorder.ondataavailable = (e) => {
+          if (e.data && e.data.size) {
+            state.recordChunks.push(e.data); state.recordBytes += e.data.size;
+            if (state.recordBytes > MAX_RECORD_BYTES && recorder.state !== "inactive") recorder.stop();
+          }
+        };
+        recorder.onerror = () => {
+          clearTimeout(state.recordTimer);
+          state.recording = false; state.recordChunks = []; state.recorder = null;
+          $("recordBtn").classList.remove("recording");
+          $("recordBtn").innerHTML = "&#9679; Record";
+          stopRecordingTracks();
+          setStatus("Recording failed and the microphone was released.");
+        };
+        recorder.onstop = async () => {
+          clearTimeout(state.recordTimer);
           state.recording = false;
           $("recordBtn").classList.remove("recording");
           $("recordBtn").innerHTML = "&#9679; Record";
           stopRecordingTracks();
-          const blob = new Blob(state.recordChunks, { type: state.recorder.mimeType || "audio/webm" });
+          const mime = recorder.mimeType || "audio/webm";
+          const blob = new Blob(state.recordChunks, { type: mime });
           state.recordChunks = []; state.recorder = null;
+          if (state.recordDiscard) return; /* app closing: never resurrect a context */
           if (!blob.size) { setStatus("Recording was empty."); return; }
           try { await decodeArrayBuffer(await blob.arrayBuffer(), "Recording"); }
           catch (err) { setStatus(err.message); }
         };
-        state.recorder.start();
+        recorder.start(1000);
         state.recording = true;
+        clearTimeout(state.recordTimer);
+        state.recordTimer = setTimeout(() => {
+          if (recorder.state !== "inactive") recorder.stop();
+          setStatus("Recording stopped at the 10-minute limit.");
+        }, MAX_RECORD_SECONDS * 1000);
         $("recordBtn").classList.add("recording");
         $("recordBtn").textContent = "Stop recording";
-        setStatus("Recording... choose Stop recording when finished.");
+        setStatus("Recording (up to 10 minutes)... choose Stop recording when finished.");
       } catch {
-        stopRecordingTracks();
+        stopRecordingTracks(); state.recorder = null; state.recording = false;
         setStatus("Microphone permission was denied or no microphone is available.");
-      }
+      } finally { state.recordPending = false; }
     };
     if (state.dirty) confirmLoss(begin); else begin();
   });
 
   /* ---------- projects ---------- */
   function renderProjects() {
+    $("undoDelete").hidden = !state.lastDeleted;
     const list = $("projectList");
     list.textContent = "";
     $("projectEmpty").hidden = state.projects.length > 0;
@@ -351,7 +426,7 @@
       const meta = document.createElement("span");
       meta.textContent = (project.sourceName || "Unknown source") + " - selection " +
         Core.formatTime(project.settings.start) + " to " + Core.formatTime(project.settings.end) +
-        " - saved " + new Date(project.savedAt).toLocaleString();
+        " - saved " + (project.savedAt > 0 ? new Date(project.savedAt).toLocaleString() : "date unknown");
       info.append(title, meta);
       const apply = document.createElement("button"); apply.type = "button"; apply.className = "primary";
       apply.textContent = "Apply settings";
@@ -370,29 +445,52 @@
       const del = document.createElement("button"); del.type = "button"; del.className = "ghost danger-text";
       del.textContent = "Delete";
       del.addEventListener("click", () => {
-        state.projects = state.projects.filter((p) => p.id !== project.id);
-        saveProjects(); renderProjects(); setStatus("Draft deleted.");
+        const next = state.projects.filter((p) => p.id !== project.id);
+        if (!persistProjects(next)) { renderProjects(); return; }
+        state.lastDeleted = project;
+        renderProjects();
+        setStatus("Draft deleted: " + project.name + ". Undo is available above the list.");
       });
       row.append(info, apply, del);
       list.appendChild(row);
     }
   }
+  $("undoDelete").addEventListener("click", () => {
+    if (!state.lastDeleted) return;
+    const restored = Core.sanitizeProjects([state.lastDeleted, ...state.projects]);
+    if (!persistProjects(restored)) return;
+    const name = state.lastDeleted.name;
+    state.lastDeleted = null;
+    renderProjects(); setStatus("Draft restored: " + name + ".");
+  });
   $("saveProject").addEventListener("click", () => {
     if (!state.source) return;
     const name = Core.sanitizeText($("projectName").value, 80) || "Untitled ringtone";
-    const project = Core.sanitizeProject({
-      id: "p" + Date.now().toString(36), name, sourceName: state.source.name,
-      duration: state.source.duration, sampleRate: state.source.sampleRate,
-      channels: state.source.channels.length, savedAt: Date.now(), settings: state.settings
-    });
-    state.projects = [project, ...state.projects.filter((p) => p.name !== name)].slice(0, 60);
-    if (saveProjects()) { state.dirty = false; renderProjects(); setStatus("Project draft saved: " + name + "."); }
+    const doSave = () => {
+      const project = Core.sanitizeProject({
+        id: "p" + Date.now().toString(36) + Math.random().toString(36).slice(2, 8),
+        name, sourceName: state.source.name,
+        duration: state.source.duration, sampleRate: state.source.sampleRate,
+        channels: state.source.channels.length, savedAt: Date.now(), settings: state.settings
+      });
+      const next = [project, ...state.projects.filter((p) => p.name !== name)].slice(0, 60);
+      if (persistProjects(next)) {
+        state.dirty = false; state.lastDeleted = null;
+        renderProjects(); setStatus("Project draft saved: " + name + ".");
+      }
+    };
+    if (state.projects.some((p) => p.name === name)) {
+      confirmAction("Replace draft?",
+        "A draft named \"" + name + "\" already exists. Replace it with the current settings?",
+        "Replace draft", doSave);
+    } else doSave();
   });
 
   /* ---------- export ---------- */
   function exportWav() {
-    if (!state.source) return;
+    if (!state.source || state.renderError) { if (state.renderError) setStatus(state.renderError); return null; }
     if (!state.rendered) render();
+    if (!state.rendered) return null;
     const buffer = Core.encodeWav(state.rendered, state.source.sampleRate);
     const blob = new Blob([buffer], { type: "audio/wav" });
     const url = URL.createObjectURL(blob);
@@ -426,10 +524,18 @@
     if (state.history.length > 1) { state.history.pop(); showView(state.history[state.history.length - 1], false); }
     else showView("studio", false);
   });
-  function confirmLoss(action) {
+  function confirmAction(title, text, yesLabel, action) {
     state.pendingAction = action;
+    $("confirmTitle").textContent = title;
+    $("confirmText").textContent = text;
+    $("confirmYes").textContent = yesLabel;
     $("confirmBackdrop").hidden = false;
     $("confirmNo").focus();
+  }
+  function confirmLoss(action) {
+    confirmAction("Unsaved changes",
+      "Your current edit settings have not been saved as a project draft. Continue and lose them?",
+      "Continue", action);
   }
   function closeConfirm(run) {
     $("confirmBackdrop").hidden = true;
@@ -446,9 +552,11 @@
     }
   });
   window.addEventListener("beforeunload", (e) => {
-    cleanup();
+    /* Prompt only here: cleaning up before the user decides would kill
+       recording/playback even when they choose to stay. */
     if (state.dirty) { e.preventDefault(); e.returnValue = ""; }
   });
+  window.addEventListener("pagehide", cleanup);
   document.addEventListener("visibilitychange", () => {
     if (document.hidden && state.recording && state.recorder && state.recorder.state !== "inactive") {
       state.recorder.stop();
@@ -456,7 +564,9 @@
   });
   function cleanup() {
     stopPlayback(false);
+    state.recordDiscard = true;
     clearTimeout(state.renderTimer);
+    clearTimeout(state.recordTimer);
     if (state.recorder && state.recorder.state !== "inactive") { try { state.recorder.stop(); } catch { /* noop */ } }
     stopRecordingTracks();
     if (state.audioCtx && state.audioCtx.state !== "closed") {
@@ -493,12 +603,17 @@
       $("licenseStatus").textContent = "That key is not valid. Check the format ARJO-XXXX-XXXX-XXXX.";
       return;
     }
-    try { localStorage.setItem(LS_LICENSE, key); } catch { /* storage unavailable */ }
+    try { localStorage.setItem(LS_LICENSE, key); }
+    catch {
+      $("licenseStatus").textContent = "Storage is full or unavailable, so Pro could not be saved on this device.";
+      return;
+    }
     $("licenseKey").value = "";
     refreshPro();
   });
   $("deactivateBtn").addEventListener("click", () => {
-    try { localStorage.removeItem(LS_LICENSE); } catch { /* noop */ }
+    try { localStorage.removeItem(LS_LICENSE); }
+    catch { $("licenseStatus").textContent = "Storage is unavailable, so the license could not be removed."; return; }
     refreshPro();
   });
 

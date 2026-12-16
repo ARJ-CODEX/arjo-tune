@@ -2,6 +2,22 @@
 
 All notable changes to ARJO Tune by A.R.J are recorded here.
 
+## 1.0.1
+
+- Ringtone cap now applies after speed, so the export never exceeds 30 s
+  with the cap on; uncapped renders are capped at 10 minutes with a clear
+  message, imports at 30 minutes, and recording at 10 minutes.
+- Time labels never show 60 seconds; selection fields use millisecond
+  precision; overlapping fades no longer crush short clips; normalize
+  boost is capped and normalize plus gain cannot hard-clip; non-finite
+  samples render as silence.
+- Generated-space convolution uses bounded-memory overlap-add FFT blocks.
+- Draft save/delete are transactional against storage failure, deleting a
+  draft can be undone, and replacing a same-name draft asks first.
+- Recording and playback race guards prevent orphaned microphone streams
+  and playback nodes; pause now resumes; cleanup runs on page hide.
+- In-app guide gained the Pro section and matches GUIDE.md.
+
 ## 1.0.0
 
 - Initial release for Android (Capacitor) and Windows (Electron), plus an

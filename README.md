@@ -21,9 +21,12 @@ no watermark.
 - Trim/cut, fade in/out, volume gain, peak normalize, speed, reverse, echo,
   generated reverb-like space, low-pass/high-pass filters, and a Bass/Mid/
   Treble equalizer with presets.
-- 30-second ringtone cap (optional) and lossless 16-bit WAV export. MP3
+- 30-second ringtone cap applied after speed (optional; uncapped renders
+  up to 10 minutes) and lossless 16-bit WAV export. MP3
   export is not claimed, because this build contains no MP3 encoder.
-- Project drafts that store edit settings locally, an in-app guide, and a
+- Project drafts that store edit settings locally with delete undo,
+  same-name overwrite confirmation, and storage-failure safety; an in-app
+  guide; and a
   Pro supporter path with offline license-key activation and no fake
   checkout.
 

@@ -115,6 +115,7 @@ input[type="range"]{display:block; width:100%; margin:10px 0 0; accent-color:var
 .hint{color:var(--muted); line-height:1.65; font-size:14.5px}
 .empty{color:var(--muted); line-height:1.6}
 .project-list{display:grid; gap:12px}
+#undoDelete{margin-bottom:12px}
 .project{display:flex; flex-wrap:wrap; gap:12px; align-items:center; padding:15px;
   border:1px solid var(--line); border-radius:14px; background:rgba(13,5,5,.55);
   animation:rise .3s ease both}

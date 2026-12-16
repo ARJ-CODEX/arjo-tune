@@ -11,11 +11,12 @@ and works offline. No account, no ads, no watermark.
 - **Import audio** accepts any format your device's browser engine can
   decode, commonly WAV, MP3, M4A/AAC, OGG/Opus, FLAC, and WebM audio. If a
   codec is unsupported on your device, the app says so plainly. Files up to
-  120 MB are accepted; decoded audio is uncompressed in memory, so shorter
-  clips stay responsive.
+  120 MB and 30 minutes are accepted; decoded audio is uncompressed in
+  memory, so longer material should be imported in sections.
 - **Record** captures from the microphone where the platform permits it.
-  Permission is requested first, and the microphone stream is fully stopped
-  when you finish, cancel, hide, or leave the app.
+  Permission is requested first, recording stops automatically at
+  10 minutes, and the microphone stream is fully stopped when you finish,
+  hide, or leave the app.
 - **Load demo tone** creates a short built-in melody so every control can be
   tried immediately, without a file.
 
@@ -23,15 +24,17 @@ and works offline. No account, no ads, no watermark.
 
 Drag across the waveform to select the part to keep; the selected region
 glows red. For precision, type **Selection start** and **Selection end** in
-seconds with two decimals. **Select all**, **First 15 s**, and **First 30 s**
-give quick starting points. The **ringtone cap** limits export to 30
-seconds; turn it off for longer clips, alarms, or samples.
+seconds with millisecond precision (three decimals). **Select all**, **First 15 s**, and **First 30 s**
+give quick starting points. The **ringtone cap** limits the exported clip to 30
+seconds after Speed is applied; turn it off for longer clips, alarms, or
+samples, up to a 10-minute render.
 
 ## 3. Preview
 
 The round play button plays the fully processed result, not the raw file.
 **Loop preview** repeats the clip so you can judge it as a ringtone.
-**Stop** ends playback immediately. Changing any control re-renders the
+Pressing play again pauses and Play resumes where you left off; **Stop**
+ends playback and returns to the beginning. Changing any control re-renders the
 preview automatically, and preview uses the same render as export.
 
 ## 4. Shape the sound
@@ -56,7 +59,9 @@ preview automatically, and preview uses the same render as export.
 Name the clip and choose **Save project draft**. Drafts store every edit
 setting plus source details on this device only; the audio itself is not
 copied into storage. To continue later, re-import the same file, open
-**Projects**, and choose **Apply settings**. **Delete** removes a draft.
+**Projects**, and choose **Apply settings**. **Delete** can be undone with
+**Undo delete**, and saving over a draft with the same name asks first.
+If device storage is full, the app says so and changes nothing.
 
 ## 7. Export
 

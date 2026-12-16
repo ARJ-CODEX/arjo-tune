@@ -161,3 +161,57 @@ test("repository hygiene: English brand, license, manifest, CSP", () => {
   const svg = fs.readFileSync(path.join(root, "icon.svg"), "utf8");
   assert.equal((svg.match(/<g[ >]/g) || []).length, (svg.match(/<\/g>/g) || []).length, "svg groups balanced");
 });
+
+test("time format never shows 60 seconds", () => {
+  assert.equal(Core.formatTime(59.999), "1:00.00");
+  assert.equal(Core.formatTime(119.999), "2:00.00");
+  assert.equal(Core.formatTime(3599.999), "60:00.00");
+  assert.equal(Core.formatTime(0.004), "0:00.00");
+  assert.equal(Core.formatTime(0.005), "0:00.01");
+});
+test("ringtone cap applies after speed", () => {
+  const slow = Core.renderChannels(sine(40), SR,
+    { start: 0, end: 40, ringtoneCap: true, speed: 0.25, normalize: false, fadeIn: 0, fadeOut: 0 }, 40);
+  assert.equal(slow.channels[0].length, 30 * SR);
+  const fast = Core.renderChannels(sine(60), SR,
+    { start: 0, end: 60, ringtoneCap: true, speed: 2, normalize: false, fadeIn: 0, fadeOut: 0 }, 60);
+  assert.equal(fast.channels[0].length, 30 * SR);
+});
+test("overlapping fades scale instead of crushing", () => {
+  const ch = [new Float32Array(SR).fill(1)];
+  Core.applyFades(ch, SR, 5, 5);
+  assert.ok(ch[0][SR / 2] > 0.45, "center " + ch[0][SR / 2]);
+  assert.ok(ch[0][0] < 0.02 && ch[0][SR - 1] < 0.02);
+});
+test("normalize boost capped, normalize+gain does not hard-clip", () => {
+  const quiet = [new Float32Array([0.0002, -0.0002])];
+  Core.applyGainNormalize(quiet, 0, true);
+  assert.ok(Core.peakOf(quiet) < 0.01);
+  const hot = [new Float32Array([0.5, -0.5])];
+  Core.applyGainNormalize(hot, 24, true);
+  assert.ok(Core.peakOf(hot) <= 0.991 && Core.peakOf(hot) > 0.9);
+});
+test("non-finite samples become silence, never full-scale", () => {
+  const ch = [new Float32Array([NaN, Infinity, -Infinity, 0.5])];
+  Core.applyGainNormalize(ch, 0, false);
+  assert.deepEqual([...ch[0]], [0, 0, 0, 0.5]);
+  const bytes = new Int16Array(Core.encodeWav([new Float32Array([NaN, Infinity])], SR).slice(44));
+  assert.deepEqual([...bytes], [0, 0]);
+  assert.equal(Core.speedChannels([new Float32Array(0)], 0.25)[0].length, 0);
+});
+test("overlap-add convolution matches naive convolution", () => {
+  let seed = 12345;
+  const rnd = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296 * 2 - 1; };
+  const sig = Float32Array.from({ length: 70000 }, rnd);
+  const ir = Float32Array.from({ length: 5000 }, () => rnd() * 0.01);
+  const wet = Core.convolve(sig, ir);
+  for (const i of [0, 100, 32767, 32768, 40000, 69999]) {
+    let expect = 0;
+    for (let j = 0; j < ir.length && j <= i; j++) expect += sig[i - j] * ir[j];
+    assert.ok(Math.abs(wet[i] - expect) < 1e-6, i + ": " + wet[i] + " vs " + expect);
+  }
+});
+test("uncapped render over 10 minutes is refused clearly", () => {
+  assert.throws(() => Core.renderChannels(sine(601), SR,
+    { start: 0, end: 601, ringtoneCap: false, normalize: false }, 601), RangeError);
+});
