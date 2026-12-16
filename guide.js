@@ -1,0 +1,60 @@
+/* ARJO Tune in-app guide. Copyright (c) A.R.J. All rights reserved. */
+"use strict";
+window.ARJOTuneGuide = [
+  ["ARJO Tune guide", [
+    "ARJO Tune turns a song, voice note, or recording into a clean ringtone, alarm, or alert sound. Everything runs on your device and works offline. No account, no ads, no watermark."
+  ]],
+  ["1. Load audio", [
+    "Choose Import audio and pick a file. ARJO Tune accepts any format your device's browser engine can decode, commonly WAV, MP3, M4A/AAC, OGG/Opus, FLAC, and WebM audio. If a codec is not supported on your device, the app says so plainly instead of failing silently.",
+    "Choose Record to capture from the microphone where the platform permits it. Recording asks for permission first, and the microphone stream is fully stopped when you finish, cancel, or leave the app.",
+    "Load demo tone creates a short built-in melody so you can try every control immediately, without a file."
+  ]],
+  ["2. Choose the exact part", [
+    "Drag across the waveform to select the part to keep. The selected region glows red; the rest dims.",
+    "For precision, type Selection start and Selection end in seconds with two decimals. Select all, First 15 s, and First 30 s give quick starting points.",
+    "The ringtone cap limits export to 30 seconds, which suits most phones. Turn it off for longer clips, alarms, or samples."
+  ]],
+  ["3. Preview", [
+    "Press the round play button to hear the fully processed result, not the raw file. Loop preview repeats the clip so you can judge how it will sound as a ringtone.",
+    "Stop ends playback immediately. Changing any control re-renders the preview automatically."
+  ]],
+  ["4. Shape the sound", [
+    "Fade in and Fade out soften abrupt starts and endings.",
+    "Volume gain raises or lowers level in decibels. Normalize loudness brings the loudest peak to a consistent level, which fixes quiet recordings.",
+    "Speed changes playback rate from 0.25x to 3x and changes pitch with it, like classic tape. Reverse plays the selection backwards."
+  ]],
+  ["5. Effects and equalizer", [
+    "Echo adds repeating reflections; Echo delay sets their spacing.",
+    "Space adds a generated reverb-like tail built from a synthesized impulse response. It is an original generated space, not a sampled room.",
+    "Low-pass and high-pass filters remove harsh highs or rumble. The equalizer adjusts Bass, Mid, and Treble, with Flat, Warm, Bright, and Voice presets."
+  ]],
+  ["6. Save a project draft", [
+    "Name the clip and choose Save project draft. Drafts store every edit setting plus source details on this device only. The audio itself is not copied into storage.",
+    "To continue later, re-import the same file, open Projects, and choose Apply settings. Delete removes a draft permanently."
+  ]],
+  ["7. Export", [
+    "Export WAV writes a lossless 16-bit WAV file. Android and Windows accept WAV for ringtones, notifications, and alarms, and the quality is exact.",
+    "MP3 export is not offered in this build because it contains no MP3 encoder. ARJO Tune never labels a file as a format it did not truly write.",
+    "On Android, move the exported file to the Ringtones folder or pick it in sound settings. On Windows, use it in sound settings or any media app."
+  ]],
+  ["Data safety and privacy", [
+    "Audio never leaves your device. There is no upload, account, tracking, or advertising.",
+    "Drafts and the Pro license state are stored locally in the app. Clearing app data removes them; exported WAV files remain wherever you saved them.",
+    "Imported file names and project names are treated as plain text and cannot inject markup into the app."
+  ]],
+  ["Troubleshooting", [
+    "A file will not import: the codec is probably not decodable on this device. Convert it to WAV or MP3 elsewhere, or try another file.",
+    "Recording is unavailable: microphone permission was denied, no microphone exists, or the page is not in a secure context. Check system and app permissions.",
+    "The export is quieter or louder than expected: adjust Volume gain, or turn Normalize loudness off to keep the original level.",
+    "The clip is shorter than the selection: the 30-second ringtone cap is on, or Speed above 1x shortened it. Both are shown by the time label.",
+    "Very long files use large amounts of memory because decoded audio is uncompressed. Trimming long recordings in sections keeps the app responsive."
+  ]],
+  ["Platform notes", [
+    "Android: installable app shell with the same studio, offline support, and touch waveform selection.",
+    "Windows: desktop app with keyboard access, Escape to close dialogs, and Back navigation. Unsaved-edit confirmation appears only when settings would actually be lost.",
+    "Reduced-motion system settings are respected throughout the interface."
+  ]],
+  ["About", [
+    "ARJO Tune by A.R.J. Project page: github.com/ARJ-CODEX. Proprietary A.R.J license; see the LICENSE file in the repository."
+  ]]
+];

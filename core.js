@@ -1,0 +1,398 @@
+/* ARJO Tune core audio logic. Copyright (c) A.R.J. All rights reserved. */
+"use strict";
+(function (global) {
+  const clamp = (v, lo, hi) => {
+    const n = Number(v);
+    if (!Number.isFinite(n)) return lo;
+    return Math.min(hi, Math.max(lo, n));
+  };
+  const isNum = (v) => typeof v === "number" && Number.isFinite(v);
+
+  const DEFAULT_SETTINGS = Object.freeze({
+    start: 0, end: 0, fadeIn: 0.15, fadeOut: 0.3, gainDb: 0,
+    normalize: true, speed: 1, reverse: false, echo: 0, echoDelay: 0.28,
+    reverb: 0, lowpass: 18000, highpass: 20,
+    eqLow: 0, eqMid: 0, eqHigh: 0, loop: true, ringtoneCap: true
+  });
+
+  function sanitizeSettings(raw) {
+    const s = (raw && typeof raw === "object" && !Array.isArray(raw)) ? raw : {};
+    const out = { ...DEFAULT_SETTINGS };
+    const num = (key, lo, hi) => {
+      const v = Number(s[key]);
+      out[key] = Number.isFinite(v) && s[key] !== null && s[key] !== "" && typeof s[key] !== "boolean"
+        ? clamp(v, lo, hi) : DEFAULT_SETTINGS[key];
+    };
+    num("start", 0, 86400); num("end", 0, 86400);
+    num("fadeIn", 0, 10); num("fadeOut", 0, 10);
+    num("gainDb", -24, 24); num("speed", 0.25, 3);
+    num("echo", 0, 0.9); num("echoDelay", 0.05, 1.5);
+    num("reverb", 0, 0.9); num("lowpass", 200, 20000);
+    num("highpass", 10, 2000);
+    num("eqLow", -15, 15); num("eqMid", -15, 15); num("eqHigh", -15, 15);
+    out.normalize = s.normalize === true ? true : s.normalize === false ? false : DEFAULT_SETTINGS.normalize;
+    out.reverse = s.reverse === true;
+    out.loop = s.loop !== false;
+    out.ringtoneCap = s.ringtoneCap !== false;
+    if (out.end > 0 && out.end <= out.start) out.end = out.start + 0.05;
+    return out;
+  }
+
+  function sanitizeText(v, max) {
+    if (typeof v !== "string") return "";
+    return v.replace(/[\u0000-\u001f\u007f]/g, " ").slice(0, max || 120).trim();
+  }
+
+  function sanitizeProject(raw) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+    const name = sanitizeText(raw.name, 80);
+    if (!name) return null;
+    const id = sanitizeText(raw.id, 64) || ("p" + Math.abs(hashCode(name + String(raw.savedAt || ""))));
+    return {
+      id,
+      name,
+      sourceName: sanitizeText(raw.sourceName, 160),
+      duration: clamp(raw.duration, 0, 86400),
+      sampleRate: Math.round(clamp(raw.sampleRate, 0, 384000)),
+      channels: Math.round(clamp(raw.channels, 0, 8)),
+      savedAt: clamp(raw.savedAt, 0, 4102444800000),
+      settings: sanitizeSettings(raw.settings)
+    };
+  }
+  function sanitizeProjects(raw) {
+    if (!Array.isArray(raw)) return [];
+    const seen = new Set(); const out = [];
+    for (const item of raw.slice(0, 200)) {
+      const p = sanitizeProject(item);
+      if (p && !seen.has(p.id)) { seen.add(p.id); out.push(p); }
+      if (out.length >= 60) break;
+    }
+    return out.sort((a, b) => b.savedAt - a.savedAt);
+  }
+  function hashCode(str) {
+    let h = 5381;
+    for (let i = 0; i < str.length; i++) h = ((h << 5) + h + str.charCodeAt(i)) | 0;
+    return h;
+  }
+
+  /* License key: ARJO-XXXX-XXXX-XXXX with a checksum group. This is an
+     offline entitlement format check only; payment is never faked in-app. */
+  function licenseChecksum(body) {
+    const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    let h = 7;
+    for (const ch of body) h = (h * 31 + ch.charCodeAt(0)) % 1048576;
+    let out = "";
+    for (let i = 0; i < 4; i++) { out += alphabet[h % alphabet.length]; h = Math.floor(h / alphabet.length) + 13; }
+    return out;
+  }
+  function validateLicenseKey(key) {
+    if (typeof key !== "string") return false;
+    const m = key.trim().toUpperCase().match(/^ARJO-([A-Z2-9]{4})-([A-Z2-9]{4})-([A-Z2-9]{4})$/);
+    if (!m) return false;
+    return licenseChecksum(m[1] + m[2]) === m[3];
+  }
+  function makeLicenseKey(a, b) {
+    const clean = (v) => String(v).toUpperCase().replace(/[^A-Z2-9]/g, "").padEnd(4, "A").slice(0, 4);
+    const x = clean(a), y = clean(b);
+    return `ARJO-${x}-${y}-${licenseChecksum(x + y)}`;
+  }
+
+  function formatTime(sec) {
+    if (!isNum(sec) || sec < 0) sec = 0;
+    const m = Math.floor(sec / 60), s = sec - m * 60;
+    return m + ":" + s.toFixed(2).padStart(5, "0");
+  }
+  function safeFilename(name, fallback) {
+    const base = sanitizeText(name, 80).replace(/\.[a-z0-9]{1,5}$/i, "")
+      .replace(/[^a-zA-Z0-9 _-]+/g, "").trim().replace(/\s+/g, "-");
+    return (base || fallback || "arjo-tune") + ".wav";
+  }
+
+  function clampSelection(start, end, duration) {
+    const d = Math.max(0, Number(duration) || 0);
+    let a = clamp(start, 0, d), b = clamp(end, 0, d);
+    if (b <= a) b = Math.min(d, a + 0.05);
+    if (b <= a) a = Math.max(0, b - 0.05);
+    return { start: a, end: b };
+  }
+
+  /* ---- DSP on arrays of Float32Array channels ---- */
+  function copyChannels(channels) { return channels.map((c) => Float32Array.from(c)); }
+  function peakOf(channels) {
+    let peak = 0;
+    for (const ch of channels) for (let i = 0; i < ch.length; i++) {
+      const a = Math.abs(ch[i]); if (a > peak) peak = a;
+    }
+    return peak;
+  }
+  function trimChannels(channels, sampleRate, start, end) {
+    const len = channels[0] ? channels[0].length : 0;
+    const a = Math.max(0, Math.floor(start * sampleRate));
+    const b = Math.min(len, Math.ceil(end * sampleRate));
+    return channels.map((c) => c.slice(a, Math.max(a, b)));
+  }
+  function reverseChannels(channels) {
+    return channels.map((c) => Float32Array.from(c).reverse());
+  }
+  function speedChannels(channels, speed) {
+    const rate = clamp(speed, 0.25, 3);
+    if (Math.abs(rate - 1) < 1e-6) return copyChannels(channels);
+    return channels.map((c) => {
+      const outLen = Math.max(1, Math.floor(c.length / rate));
+      const out = new Float32Array(outLen);
+      for (let i = 0; i < outLen; i++) {
+        const pos = i * rate, idx = Math.floor(pos), frac = pos - idx;
+        const a = c[idx] || 0, b = c[Math.min(c.length - 1, idx + 1)] || 0;
+        out[i] = a + (b - a) * frac;
+      }
+      return out;
+    });
+  }
+  function applyFades(channels, sampleRate, fadeIn, fadeOut) {
+    const len = channels[0] ? channels[0].length : 0;
+    const fi = Math.min(len, Math.round(clamp(fadeIn, 0, 10) * sampleRate));
+    const fo = Math.min(len, Math.round(clamp(fadeOut, 0, 10) * sampleRate));
+    for (const ch of channels) {
+      for (let i = 0; i < fi; i++) ch[i] *= (i + 1) / (fi + 1);
+      for (let i = 0; i < fo; i++) ch[len - 1 - i] *= (i + 1) / (fo + 1);
+    }
+    return channels;
+  }
+  function applyGainNormalize(channels, gainDb, normalize) {
+    let factor = Math.pow(10, clamp(gainDb, -24, 24) / 20);
+    if (normalize) {
+      const peak = peakOf(channels);
+      if (peak > 0.0001) factor *= 0.95 / peak;
+    }
+    for (const ch of channels) for (let i = 0; i < ch.length; i++) {
+      ch[i] = clamp(ch[i] * factor, -1, 1);
+    }
+    return channels;
+  }
+  function applyEcho(channels, sampleRate, amount, delaySec) {
+    const mix = clamp(amount, 0, 0.9);
+    if (mix <= 0) return channels;
+    const delay = Math.max(1, Math.round(clamp(delaySec, 0.05, 1.5) * sampleRate));
+    const feedback = Math.min(0.65, mix * 0.75);
+    return channels.map((c) => {
+      const out = Float32Array.from(c);
+      for (let i = delay; i < out.length; i++) out[i] += out[i - delay] * feedback;
+      for (let i = 0; i < out.length; i++) out[i] = clamp(out[i] * (1 - mix * 0.25), -1, 1);
+      return out;
+    });
+  }
+  /* Generated exponentially-decaying noise impulse response, convolved in
+     blocks. This is a reverb-like space, labelled honestly in the guide. */
+  function makeImpulse(sampleRate, seconds, decay, seed) {
+    const len = Math.max(1, Math.floor(sampleRate * clamp(seconds, 0.1, 3)));
+    const ir = new Float32Array(len);
+    let state = (seed >>> 0) || 22222;
+    const rnd = () => { state = (state * 1664525 + 1013904223) >>> 0; return state / 4294967296 * 2 - 1; };
+    for (let i = 0; i < len; i++) ir[i] = rnd() * Math.pow(1 - i / len, clamp(decay, 0.5, 6));
+    return ir;
+  }
+  /* Iterative FFT convolution: exact convolution with the generated impulse
+     response, fast enough for multi-minute clips. */
+  function fft(re, im, invert) {
+    const n = re.length;
+    for (let i = 1, j = 0; i < n; i++) {
+      let bit = n >> 1;
+      for (; j & bit; bit >>= 1) j ^= bit;
+      j ^= bit;
+      if (i < j) {
+        [re[i], re[j]] = [re[j], re[i]];
+        [im[i], im[j]] = [im[j], im[i]];
+      }
+    }
+    for (let len = 2; len <= n; len <<= 1) {
+      const ang = 2 * Math.PI / len * (invert ? 1 : -1);
+      const wr = Math.cos(ang), wi = Math.sin(ang);
+      for (let i = 0; i < n; i += len) {
+        let cwr = 1, cwi = 0;
+        for (let j = 0; j < len / 2; j++) {
+          const ur = re[i + j], ui = im[i + j];
+          const vr = re[i + j + len / 2] * cwr - im[i + j + len / 2] * cwi;
+          const vi = re[i + j + len / 2] * cwi + im[i + j + len / 2] * cwr;
+          re[i + j] = ur + vr; im[i + j] = ui + vi;
+          re[i + j + len / 2] = ur - vr; im[i + j + len / 2] = ui - vi;
+          const nextWr = cwr * wr - cwi * wi;
+          cwi = cwr * wi + cwi * wr; cwr = nextWr;
+        }
+      }
+    }
+    if (invert) for (let i = 0; i < n; i++) { re[i] /= n; im[i] /= n; }
+  }
+  function convolve(signal, ir) {
+    let size = 1;
+    while (size < signal.length + ir.length) size <<= 1;
+    const sr = new Float64Array(size), si = new Float64Array(size);
+    const hr = new Float64Array(size), hi = new Float64Array(size);
+    sr.set(signal); hr.set(ir);
+    fft(sr, si, false); fft(hr, hi, false);
+    for (let i = 0; i < size; i++) {
+      const r = sr[i] * hr[i] - si[i] * hi[i];
+      si[i] = sr[i] * hi[i] + si[i] * hr[i]; sr[i] = r;
+    }
+    fft(sr, si, true);
+    return sr.slice(0, signal.length);
+  }
+  function applyReverb(channels, sampleRate, amount) {
+    const mix = clamp(amount, 0, 0.9);
+    if (mix <= 0) return channels;
+    const ir = makeImpulse(sampleRate, 1.6, 2.8, 987654321);
+    let energy = 0;
+    for (let i = 0; i < ir.length; i++) energy += ir[i] * ir[i];
+    const norm = 0.55 / Math.sqrt(energy || 1);
+    for (let i = 0; i < ir.length; i++) ir[i] *= norm;
+    return channels.map((c) => {
+      const wet = convolve(c, ir); // FFT convolution, exact and fast
+      const out = new Float32Array(c.length);
+      for (let i = 0; i < c.length; i++) out[i] = clamp(c[i] * (1 - mix * 0.35) + wet[i] * mix, -1, 1);
+      return out;
+    });
+  }
+  function biquadCoeffs(type, freq, sampleRate, gainDb, q) {
+    const f = clamp(freq, 10, sampleRate / 2 - 10);
+    const w = 2 * Math.PI * f / sampleRate;
+    const alpha = Math.sin(w) / (2 * (q || 0.7071));
+    const cos = Math.cos(w);
+    let b0, b1, b2, a0, a1, a2;
+    if (type === "lowpass") { b0 = (1 - cos) / 2; b1 = 1 - cos; b2 = (1 - cos) / 2; a0 = 1 + alpha; a1 = -2 * cos; a2 = 1 - alpha; }
+    else if (type === "highpass") { b0 = (1 + cos) / 2; b1 = -(1 + cos); b2 = (1 + cos) / 2; a0 = 1 + alpha; a1 = -2 * cos; a2 = 1 - alpha; }
+    else if (type === "peaking") {
+      const A = Math.pow(10, clamp(gainDb, -15, 15) / 40);
+      b0 = 1 + alpha * A; b1 = -2 * cos; b2 = 1 - alpha * A;
+      a0 = 1 + alpha / A; a1 = -2 * cos; a2 = 1 - alpha / A;
+    } else if (type === "lowshelf" || type === "highshelf") {
+      const A = Math.pow(10, clamp(gainDb, -15, 15) / 40);
+      const sq = 2 * Math.sqrt(A) * alpha;
+      if (type === "lowshelf") {
+        b0 = A * ((A + 1) - (A - 1) * cos + sq); b1 = 2 * A * ((A - 1) - (A + 1) * cos);
+        b2 = A * ((A + 1) - (A - 1) * cos - sq); a0 = (A + 1) + (A - 1) * cos + sq;
+        a1 = -2 * ((A - 1) + (A + 1) * cos); a2 = (A + 1) + (A - 1) * cos - sq;
+      } else {
+        b0 = A * ((A + 1) + (A - 1) * cos + sq); b1 = -2 * A * ((A - 1) + (A + 1) * cos);
+        b2 = A * ((A + 1) + (A - 1) * cos - sq); a0 = (A + 1) - (A - 1) * cos + sq;
+        a1 = 2 * ((A - 1) - (A + 1) * cos); a2 = (A + 1) - (A - 1) * cos - sq;
+      }
+    } else throw new Error("Unknown filter type");
+    return { b0: b0 / a0, b1: b1 / a0, b2: b2 / a0, a1: a1 / a0, a2: a2 / a0 };
+  }
+  function applyBiquad(channels, coeffs) {
+    return channels.map((c) => {
+      const out = new Float32Array(c.length);
+      let x1 = 0, x2 = 0, y1 = 0, y2 = 0;
+      for (let i = 0; i < c.length; i++) {
+        const x = c[i];
+        const y = coeffs.b0 * x + coeffs.b1 * x1 + coeffs.b2 * x2 - coeffs.a1 * y1 - coeffs.a2 * y2;
+        out[i] = Number.isFinite(y) ? y : 0;
+        x2 = x1; x1 = x; y2 = y1; y1 = out[i];
+      }
+      return out;
+    });
+  }
+  function applyFiltersEq(channels, sampleRate, s) {
+    let out = channels;
+    if (s.highpass > 25) out = applyBiquad(out, biquadCoeffs("highpass", s.highpass, sampleRate));
+    if (s.lowpass < 17500) out = applyBiquad(out, biquadCoeffs("lowpass", s.lowpass, sampleRate));
+    if (Math.abs(s.eqLow) > 0.05) out = applyBiquad(out, biquadCoeffs("lowshelf", 180, sampleRate, s.eqLow));
+    if (Math.abs(s.eqMid) > 0.05) out = applyBiquad(out, biquadCoeffs("peaking", 1000, sampleRate, s.eqMid, 0.9));
+    if (Math.abs(s.eqHigh) > 0.05) out = applyBiquad(out, biquadCoeffs("highshelf", 6500, sampleRate, s.eqHigh));
+    return out;
+  }
+
+  function renderChannels(sourceChannels, sampleRate, rawSettings, duration) {
+    const s = sanitizeSettings(rawSettings);
+    const sel = clampSelection(s.start, s.end || duration, duration);
+    let out = trimChannels(sourceChannels, sampleRate, sel.start, sel.end);
+    if (s.ringtoneCap) {
+      const maxLen = Math.floor(30 * sampleRate);
+      if (out[0] && out[0].length > maxLen) out = out.map((c) => c.slice(0, maxLen));
+    }
+    if (s.reverse) out = reverseChannels(out);
+    out = speedChannels(out, s.speed);
+    out = applyFiltersEq(out, sampleRate, s);
+    out = applyEcho(out, sampleRate, s.echo, s.echoDelay);
+    out = applyReverb(out, sampleRate, s.reverb);
+    applyFades(out, sampleRate, s.fadeIn, s.fadeOut);
+    applyGainNormalize(out, s.gainDb, s.normalize);
+    return { channels: out, settings: s, selection: sel };
+  }
+
+  function waveformPeaks(channels, buckets) {
+    const n = Math.max(1, Math.min(4000, Math.round(buckets) || 1));
+    const len = channels[0] ? channels[0].length : 0;
+    const peaks = new Float32Array(n);
+    if (!len) return peaks;
+    const per = len / n;
+    for (let b = 0; b < n; b++) {
+      const a = Math.floor(b * per), z = Math.max(a + 1, Math.floor((b + 1) * per));
+      let peak = 0;
+      for (const ch of channels) for (let i = a; i < Math.min(z, len); i++) {
+        const v = Math.abs(ch[i]); if (v > peak) peak = v;
+      }
+      peaks[b] = peak;
+    }
+    return peaks;
+  }
+
+  function encodeWav(channels, sampleRate) {
+    const numCh = Math.max(1, Math.min(2, channels.length));
+    const len = channels[0] ? channels[0].length : 0;
+    const bytesPerSample = 2, blockAlign = numCh * bytesPerSample;
+    const buffer = new ArrayBuffer(44 + len * blockAlign);
+    const view = new DataView(buffer);
+    const writeStr = (off, str) => { for (let i = 0; i < str.length; i++) view.setUint8(off + i, str.charCodeAt(i)); };
+    writeStr(0, "RIFF"); view.setUint32(4, 36 + len * blockAlign, true);
+    writeStr(8, "WAVE"); writeStr(12, "fmt ");
+    view.setUint32(16, 16, true); view.setUint16(20, 1, true);
+    view.setUint16(22, numCh, true); view.setUint32(24, sampleRate, true);
+    view.setUint32(28, sampleRate * blockAlign, true);
+    view.setUint16(32, blockAlign, true); view.setUint16(34, 16, true);
+    writeStr(36, "data"); view.setUint32(40, len * blockAlign, true);
+    let off = 44;
+    for (let i = 0; i < len; i++) for (let c = 0; c < numCh; c++) {
+      const v = clamp(channels[c][i] || 0, -1, 1);
+      view.setInt16(off, Math.round(v < 0 ? v * 32768 : v * 32767), true);
+      off += 2;
+    }
+    return buffer;
+  }
+  function parseWavHeader(buffer) {
+    if (!buffer || buffer.byteLength < 44) return null;
+    const v = new DataView(buffer);
+    const str = (o, n) => Array.from({ length: n }, (_, i) => String.fromCharCode(v.getUint8(o + i))).join("");
+    if (str(0, 4) !== "RIFF" || str(8, 4) !== "WAVE") return null;
+    return {
+      channels: v.getUint16(22, true), sampleRate: v.getUint32(24, true),
+      bitsPerSample: v.getUint16(34, true), dataBytes: v.getUint32(40, true)
+    };
+  }
+
+  function demoTone(sampleRate) {
+    const sr = sampleRate || 44100, seconds = 8;
+    const left = new Float32Array(sr * seconds), right = new Float32Array(sr * seconds);
+    const notes = [261.63, 329.63, 392.0, 523.25, 392.0, 329.63, 440.0, 523.25];
+    for (let n = 0; n < notes.length; n++) {
+      const start = Math.floor(n * sr), freq = notes[n];
+      for (let i = 0; i < sr; i++) {
+        const t = i / sr, env = Math.min(1, i / (sr * 0.03)) * Math.exp(-t * 1.6);
+        const v = (Math.sin(2 * Math.PI * freq * t) * 0.55 +
+          Math.sin(2 * Math.PI * freq * 2 * t) * 0.18) * env;
+        left[start + i] = v; right[start + i] = v * 0.92;
+      }
+    }
+    return { channels: [left, right], sampleRate: sr, duration: seconds };
+  }
+
+  const api = {
+    clamp, DEFAULT_SETTINGS, sanitizeSettings, sanitizeText, sanitizeProject,
+    sanitizeProjects, validateLicenseKey, makeLicenseKey, formatTime,
+    safeFilename, clampSelection, peakOf, trimChannels, reverseChannels,
+    speedChannels, applyFades, applyGainNormalize, applyEcho, makeImpulse,
+    applyReverb, convolve, biquadCoeffs, applyBiquad, renderChannels, waveformPeaks,
+    encodeWav, parseWavHeader, demoTone
+  };
+  if (typeof module !== "undefined" && module.exports) module.exports = api;
+  global.ARJOTuneCore = api;
+})(typeof window !== "undefined" ? window : globalThis);

@@ -1,0 +1,8 @@
+{
+  "appId": "com.arj.arjotune",
+  "appName": "ARJO Tune",
+  "webDir": "www",
+  "backgroundColor": "#160404",
+  "android": { "allowMixedContent": false },
+  "server": { "androidScheme": "https", "cleartext": false }
+}

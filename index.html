@@ -1,0 +1,169 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#160404">
+<meta name="description" content="ARJO Tune by A.R.J: trim, shape, and export ringtones and short audio clips on Android and Windows. Works offline.">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>ARJO Tune</title>
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="icon" href="favicon.ico" sizes="16x16 32x32 48x48">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="shell">
+  <aside class="rail" aria-label="Main">
+    <div class="brand">
+      <img src="icon.svg" alt="" width="54" height="54">
+      <div><strong>ARJO</strong><span>TUNE</span></div>
+    </div>
+    <div class="eq" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+    <nav class="menu" id="menu">
+      <button type="button" data-view="studio" class="active"><span aria-hidden="true">&#9835;</span>Studio</button>
+      <button type="button" data-view="projects"><span aria-hidden="true">&#9776;</span>Projects</button>
+      <button type="button" data-view="guide"><span aria-hidden="true">?</span>Guide</button>
+      <button type="button" data-view="pro"><span aria-hidden="true">&#9733;</span>Pro</button>
+    </nav>
+    <p class="rail-note">By A.R.J<br><span id="proBadge">Free edition</span></p>
+  </aside>
+
+  <main class="main">
+    <header class="topbar">
+      <button type="button" id="backBtn" class="ghost" aria-label="Back">&#8592; Back</button>
+      <div class="title-wrap">
+        <h1 id="viewTitle">Studio</h1>
+        <p id="status" role="status" aria-live="polite">Import audio, record, or load the demo tone to begin.</p>
+      </div>
+      <button type="button" id="exportBtn" class="primary" disabled>Export WAV</button>
+    </header>
+
+    <section id="view-studio" class="view active" aria-label="Studio">
+      <div class="panel hero">
+        <div class="source-row">
+          <label class="file-btn primary" for="fileInput">Import audio</label>
+          <input id="fileInput" type="file" accept="audio/*,.wav,.mp3,.m4a,.aac,.ogg,.opus,.flac,.webm" hidden>
+          <button type="button" id="recordBtn" class="danger-outline">&#9679; Record</button>
+          <button type="button" id="demoBtn" class="ghost gold">Load demo tone</button>
+          <span id="sourceMeta" class="meta">No audio loaded</span>
+        </div>
+        <div class="wave-wrap">
+          <canvas id="wave" height="190" aria-label="Waveform. Drag to select the part to keep." role="img"></canvas>
+          <div class="wave-empty" id="waveEmpty">
+            <strong>Your waveform appears here</strong>
+            <span>Drag across it to choose the exact part to keep. Numeric start and end fields below give sample-level control.</span>
+          </div>
+        </div>
+        <div class="transport">
+          <button type="button" id="playBtn" class="play" disabled aria-label="Play or pause preview">&#9654;</button>
+          <button type="button" id="stopBtn" class="ghost" disabled>Stop</button>
+          <label class="check"><input type="checkbox" id="loop"> Loop preview</label>
+          <label class="check"><input type="checkbox" id="ringtoneCap" checked> Ringtone cap (30 s)</label>
+          <span class="time" id="timeLabel">0:00.00 / 0:00.00</span>
+        </div>
+        <div class="grid sel-grid">
+          <label>Selection start (s)<input type="number" id="start" min="0" step="0.01" value="0"></label>
+          <label>Selection end (s)<input type="number" id="end" min="0" step="0.01" value="0"></label>
+          <button type="button" id="selectAll" class="ghost">Select all</button>
+          <button type="button" id="preset15" class="ghost">First 15 s</button>
+          <button type="button" id="preset30" class="ghost">First 30 s</button>
+        </div>
+      </div>
+
+      <div class="columns">
+        <div class="panel">
+          <h2>Shape</h2>
+          <label class="slider">Fade in <output id="fadeInOut"></output><input type="range" id="fadeIn" min="0" max="5" step="0.05"></label>
+          <label class="slider">Fade out <output id="fadeOutOut"></output><input type="range" id="fadeOut" min="0" max="5" step="0.05"></label>
+          <label class="slider">Volume gain <output id="gainDbOut"></output><input type="range" id="gainDb" min="-24" max="24" step="0.5"></label>
+          <label class="check"><input type="checkbox" id="normalize"> Normalize loudness (peak)</label>
+          <label class="slider">Speed <output id="speedOut"></output><input type="range" id="speed" min="0.25" max="3" step="0.05"></label>
+          <label class="check"><input type="checkbox" id="reverse"> Reverse selection</label>
+        </div>
+        <div class="panel">
+          <h2>Effects</h2>
+          <label class="slider">Echo <output id="echoOut"></output><input type="range" id="echo" min="0" max="0.9" step="0.05"></label>
+          <label class="slider">Echo delay <output id="echoDelayOut"></output><input type="range" id="echoDelay" min="0.05" max="1.5" step="0.01"></label>
+          <label class="slider">Space (generated reverb) <output id="reverbOut"></output><input type="range" id="reverb" min="0" max="0.9" step="0.05"></label>
+          <label class="slider">Low-pass filter <output id="lowpassOut"></output><input type="range" id="lowpass" min="500" max="20000" step="100"></label>
+          <label class="slider">High-pass filter <output id="highpassOut"></output><input type="range" id="highpass" min="10" max="2000" step="10"></label>
+        </div>
+        <div class="panel">
+          <h2>Equalizer</h2>
+          <label class="slider">Bass <output id="eqLowOut"></output><input type="range" id="eqLow" min="-15" max="15" step="0.5"></label>
+          <label class="slider">Mid <output id="eqMidOut"></output><input type="range" id="eqMid" min="-15" max="15" step="0.5"></label>
+          <label class="slider">Treble <output id="eqHighOut"></output><input type="range" id="eqHigh" min="-15" max="15" step="0.5"></label>
+          <div class="preset-row">
+            <button type="button" class="ghost" data-eq="flat">Flat</button>
+            <button type="button" class="ghost" data-eq="warm">Warm</button>
+            <button type="button" class="ghost" data-eq="bright">Bright</button>
+            <button type="button" class="ghost" data-eq="voice">Voice</button>
+          </div>
+          <p class="hint">Preview and export use the same rendered audio, so what you hear is what you save.</p>
+        </div>
+      </div>
+
+      <div class="panel export-panel">
+        <h2>Save and export</h2>
+        <div class="grid export-grid">
+          <label>Project / file name<input type="text" id="projectName" maxlength="80" placeholder="My ringtone"></label>
+          <button type="button" id="saveProject" class="primary" disabled>Save project draft</button>
+          <button type="button" id="exportBtn2" class="primary" disabled>Export WAV ringtone</button>
+          <button type="button" id="clearBtn" class="ghost danger-text" disabled>Clear audio</button>
+        </div>
+        <p class="hint">Export is lossless 16-bit WAV, which Android and Windows accept for ringtones and alerts. MP3 export is not offered: this build contains no MP3 encoder, and ARJO Tune does not claim formats it cannot truly write. Import accepts any format your device browser engine can decode; unsupported codecs are reported plainly.</p>
+      </div>
+    </section>
+
+    <section id="view-projects" class="view" aria-label="Projects">
+      <div class="panel">
+        <h2>Project drafts</h2>
+        <p class="hint">Drafts store edit settings and source details on this device only. Audio itself is not stored, so re-import the same file, then apply a draft to restore every setting exactly.</p>
+        <div id="projectList" class="project-list"></div>
+        <p id="projectEmpty" class="empty">No drafts yet. Shape a clip in the Studio, name it, and choose Save project draft.</p>
+      </div>
+    </section>
+
+    <section id="view-guide" class="view" aria-label="Guide">
+      <div class="panel guide" id="guideContent"></div>
+    </section>
+
+    <section id="view-pro" class="view" aria-label="Pro">
+      <div class="panel pro-panel">
+        <h2>ARJO Tune Pro</h2>
+        <p>The free edition already includes trimming, fades, normalize, speed, reverse, echo, generated space, filters, the equalizer, loop preview, recording, drafts, and lossless WAV export without ads or watermarks.</p>
+        <ul>
+          <li>Pro supports continued development and unlocks the Pro badge and priority feature requests.</li>
+          <li>Activation is an offline license key. No account is required.</li>
+          <li>Payment is not processed inside this build. No fake checkout is shown; when official payment details are published by A.R.J, they will appear at the project page below.</li>
+        </ul>
+        <p><a href="https://github.com/ARJ-CODEX" target="_blank" rel="noopener noreferrer">github.com/ARJ-CODEX</a></p>
+        <label>License key<input type="text" id="licenseKey" placeholder="ARJO-XXXX-XXXX-XXXX" autocomplete="off" spellcheck="false"></label>
+        <div class="preset-row">
+          <button type="button" id="activateBtn" class="primary">Activate Pro</button>
+          <button type="button" id="deactivateBtn" class="ghost">Remove license</button>
+        </div>
+        <p id="licenseStatus" class="hint" role="status"></p>
+      </div>
+    </section>
+  </main>
+</div>
+
+<div class="modal-backdrop" id="confirmBackdrop" hidden>
+  <div class="modal" role="alertdialog" aria-modal="true" aria-labelledby="confirmTitle" aria-describedby="confirmText">
+    <h2 id="confirmTitle">Unsaved changes</h2>
+    <p id="confirmText">Your current edit settings have not been saved as a project draft. Continue and lose them?</p>
+    <div class="preset-row">
+      <button type="button" id="confirmYes" class="primary">Continue</button>
+      <button type="button" id="confirmNo" class="ghost">Keep editing</button>
+    </div>
+  </div>
+</div>
+
+<script src="core.js"></script>
+<script src="guide.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
