@@ -1,13 +1,20 @@
 # Changelog
 
-## Unreleased
-
-- Added a prominent Download section near the top of the README and guide with the current development version, honest platform availability, official GitHub Releases link, install steps, checksum guidance, signing status, and changelog link.
-
-- Added an opt-in contributor-credit policy for verified bug reporters, with consent, privacy, and anti-spam safeguards.
-
+Official downloads: https://github.com/ARJ-CODEX/arjo-tune/releases
 
 All notable changes to ARJO Tune by A.R.J are recorded here.
+
+## [1.0.4] - 2026-12-17
+
+- Back law: Back on the main screen and closing the desktop window now ask Stay or Exit first, with a clear warning when unsaved work or a running operation would be lost. Internal Back stays immediate unless a form has unsaved changes.
+
+## 1.0.3 — 2026-12-16
+
+- Completeness audit: Pro copy now describes only the supporter badge that exists in this build, Android hardware Back steps through views before exiting, the Android build guide includes creating the native project, and Android/Windows build workflows were added.
+
+- Added a prominent Download section near the top of the README and guide with the current release version, honest platform availability, official GitHub Releases link, install steps, checksum guidance, signing status, and changelog link.
+
+- Added an opt-in contributor-credit policy for verified bug reporters, with consent, privacy, and anti-spam safeguards.
 
 ## 1.0.2
 

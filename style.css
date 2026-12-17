@@ -218,3 +218,9 @@ input[type="range"]::-moz-range-thumb{width:22px;height:22px;border-radius:50%;
   .transport{gap:10px}
   .time{font-size:15px}
 }
+
+/* A.R.J English locale template */
+input[type="number"], input[inputmode="numeric"], input[inputmode="decimal"] {
+  direction: ltr; text-align: left;
+  font-variant-numeric: lining-nums tabular-nums;
+}

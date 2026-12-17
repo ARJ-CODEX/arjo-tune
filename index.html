@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" dir="ltr">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -64,8 +64,8 @@
           <span class="time" id="timeLabel">0:00.00 / 0:00.00</span>
         </div>
         <div class="grid sel-grid">
-          <label>Selection start (s)<input type="number" id="start" min="0" step="0.001" value="0"></label>
-          <label>Selection end (s)<input type="number" id="end" min="0" step="0.001" value="0"></label>
+          <label>Selection start (s)<input type="number" id="start" min="0" step="0.001" value="0" lang="en" dir="ltr" inputmode="decimal"></label>
+          <label>Selection end (s)<input type="number" id="end" min="0" step="0.001" value="0" lang="en" dir="ltr" inputmode="decimal"></label>
           <button type="button" id="selectAll" class="ghost">Select all</button>
           <button type="button" id="preset15" class="ghost">First 15 s</button>
           <button type="button" id="preset30" class="ghost">First 30 s</button>
@@ -136,7 +136,7 @@
         <h2>ARJO Tune Pro</h2>
         <p>The free edition already includes trimming, fades, normalize, speed, reverse, echo, generated space, filters, the equalizer, loop preview, recording, drafts, and lossless WAV export without ads or watermarks.</p>
         <ul>
-          <li>Pro supports continued development and unlocks the Pro badge and priority feature requests.</li>
+          <li>Pro supports continued development and shows the Pro badge on this device. Every editing feature stays free.</li>
           <li>Activation is an offline license key. No account is required.</li>
           <li>Payment is not processed inside this build. No fake checkout is shown; when official payment details are published by A.R.J, they will appear at the project page below.</li>
         </ul>
@@ -166,5 +166,6 @@
 <script src="core.js"></script>
 <script src="guide.js"></script>
 <script src="app.js"></script>
+<script src="locale-en.js"></script>
 </body>
 </html>
