@@ -1,6 +1,7 @@
 /* ARJO Tune for Windows (Electron). Copyright (c) A.R.J. All rights reserved. */
 "use strict";
-const { app, BrowserWindow, shell, Menu, ipcMain } = require("electron");
+const { app, BrowserWindow, shell, Menu, ipcMain, dialog } = require("electron");
+const fs = require("node:fs");
 const path = require("node:path");
 
 app.enableSandbox();
@@ -78,6 +79,42 @@ app.on("second-instance", () => {
 ipcMain.handle("arjo-tune:version", (event) => {
   if (!mainWindow || event.sender !== mainWindow.webContents) return "";
   return app.getVersion();
+});
+
+/* Validated WAV export save: plain .wav file name only, bounded size,
+   real Save-As dialog; cancel and write failure are reported as such,
+   never as a successful export. */
+const MAX_EXPORT_BYTES = 200 * 1024 * 1024;
+ipcMain.handle("arjo-tune:save-export", async (event, request) => {
+  if (!mainWindow || event.sender !== mainWindow.webContents)
+    return { status: "failed" };
+  const name = request && request.name;
+  const mime = request && request.mime;
+  const base64 = request && request.base64;
+  if (typeof name !== "string" || !name || name.length > 120 ||
+      /[\\/:*?"<>|\u0000-\u001f]/.test(name) ||
+      name !== path.basename(name) ||
+      path.extname(name).toLowerCase() !== ".wav" ||
+      mime !== "audio/wav" ||
+      typeof base64 !== "string" || !base64 ||
+      base64.length > Math.ceil(MAX_EXPORT_BYTES / 3) * 4 ||
+      !/^[A-Za-z0-9+/]+={0,2}$/.test(base64))
+    return { status: "failed" };
+  const bytes = Buffer.from(base64, "base64");
+  if (!bytes.length || bytes.length > MAX_EXPORT_BYTES)
+    return { status: "failed" };
+  try {
+    const choice = await dialog.showSaveDialog(mainWindow, {
+      title: "Save ARJO Tune export",
+      defaultPath: name,
+      filters: [{ name: "WAV audio", extensions: ["wav"] }]
+    });
+    if (choice.canceled || !choice.filePath) return { status: "canceled" };
+    await fs.promises.writeFile(choice.filePath, bytes);
+    return { status: "saved" };
+  } catch {
+    return { status: "failed" };
+  }
 });
 
 app.whenReady().then(createWindow);

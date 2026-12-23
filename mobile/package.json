@@ -4,7 +4,10 @@
   "description": "ARJO Tune for Android by A.R.J.",
   "author": "A.R.J",
   "homepage": "https://github.com/ARJ-CODEX/arjo-tune",
-  "repository": { "type": "git", "url": "https://github.com/ARJ-CODEX/arjo-tune.git" },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ARJ-CODEX/arjo-tune.git"
+  },
   "license": "UNLICENSED",
   "private": true,
   "scripts": {
@@ -15,7 +18,11 @@
   "dependencies": {
     "@capacitor/android": "^6.0.0",
     "@capacitor/app": "^6.0.0",
-    "@capacitor/core": "^6.0.0"
+    "@capacitor/core": "^6.0.0",
+    "@capacitor/filesystem": "^6.0.0",
+    "@capacitor/share": "^6.0.0"
   },
-  "devDependencies": { "@capacitor/cli": "^6.0.0" }
+  "devDependencies": {
+    "@capacitor/cli": "^6.0.0"
+  }
 }

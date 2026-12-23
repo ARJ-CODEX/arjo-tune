@@ -119,7 +119,7 @@ try {
   await evalJs(`(()=>{document.getElementById('licenseKey').value='ARJO-AAAA-AAAA-AAAA';document.getElementById('activateBtn').click();})()`);
   await wait(200);
   check("bad license rejected", await evalJs(`document.getElementById('licenseStatus').textContent.includes('not valid')`));
-  await evalJs(`(()=>{document.getElementById('licenseKey').value=window.__ARJO_TUNE__.Core.makeLicenseKey('TUNE','2026');document.getElementById('activateBtn').click();})()`);
+  await evalJs(`(()=>{document.getElementById('licenseKey').value='ARJO-TUNE-226A-L77R';document.getElementById('activateBtn').click();})()`);
   await wait(200);
   check("valid license activates pro", await evalJs(`window.__ARJO_TUNE__.state.pro === true`));
   await shot("screenshot-pro.png");
@@ -266,7 +266,7 @@ try {
   await evalJs(`window.__ARJO_TUNE__.cleanup()`);
   await wait(300);
   check("cleanup closes audio context", await evalJs(`window.__ARJO_TUNE__.state.audioCtx === null && window.__ARJO_TUNE__.state.recordStream === null`));
-  check("cleanup leaves no export blob URLs", await evalJs(`window.__ARJO_TUNE__.state.exportUrls.size === 0`));
+  check("cleanup marks page closed", await evalJs(`window.__ARJO_TUNE__.state.closed === true`));
   // Corrupt storage on reload: backed up verbatim, app still loads
   await evalJs(`(()=>{localStorage.setItem('arjo-tune-projects-v1','{corrupt!!');localStorage.removeItem('arjo-tune-projects-v1-backup');})()`);
   await send("Page.navigate", { url: `http://127.0.0.1:${port}/` });

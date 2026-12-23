@@ -5,7 +5,8 @@
   const $ = (id) => document.getElementById(id);
   const LS_PROJECTS = "arjo-tune-projects-v1";
   const LS_LICENSE = "arjo-tune-license-v1";
-  const MAX_FILE_BYTES = 120 * 1024 * 1024;
+  const MAX_FILE_BYTES = Core.MAX_WAV_IMPORT_BYTES;
+  const MAX_COMPRESSED_FILE_BYTES = Core.MAX_COMPRESSED_IMPORT_BYTES;
   const MAX_DECODED_SECONDS = 1800; /* 30 min: decoded audio is uncompressed */
   const MAX_RECORD_SECONDS = 600;
   const MAX_RECORD_BYTES = 80 * 1024 * 1024;
@@ -18,7 +19,7 @@
     audioCtx: null, sourceNode: null, startedAt: 0, raf: 0,
     recorder: null, recordStream: null, recordChunks: [], recording: false,
     recordPending: false, recordDiscard: false, recordTimer: 0, recordBytes: 0,
-    projects: loadProjects(), pro: false, pendingAction: null, renderTimer: 0, renderPending: false, exportUrls: new Map(), closed: false,
+    projects: loadProjects(), pro: false, pendingAction: null, confirmQueue: [], renderTimer: 0, renderPending: false, closed: false,
     lastDeleted: null, renderError: "", playToken: 0, pauseOffset: 0
   };
 
@@ -91,7 +92,7 @@
     $("start").value = state.settings.start.toFixed(3);
     $("end").value = state.settings.end.toFixed(3);
   }
-  function readControls(markDirty) {
+  function readControls(markDirty, deferRender) {
     for (const id of sliders) state.settings[id] = Number($(id).value);
     for (const id of checks) state.settings[id] = $(id).checked;
     state.settings.start = Number($("start").value) || 0;
@@ -99,10 +100,23 @@
     state.settings = Core.sanitizeSettings(state.settings);
     for (const id of sliders) $(id + "Out").textContent = labels[id](Number(state.settings[id]));
     if (markDirty && state.source) state.dirty = true;
-    scheduleRender();
+    if (deferRender) {
+      /* Slider drag: label and waveform follow live, but the expensive
+         render (which stops and restarts playback) waits for release.
+         renderPending stays set with no timer, so play/export/save
+         flushRender() first and can never use the stale render. */
+      clearTimeout(state.renderTimer);
+      state.renderPending = true;
+    } else scheduleRender();
     drawWave();
   }
-  for (const id of [...sliders, ...checks]) $(id).addEventListener("input", () => readControls(true));
+  for (const id of sliders) {
+    $(id).addEventListener("input", () => readControls(true, true));
+    /* Release (or keyboard commit): render once with the final value;
+       render() restarts playback if it was playing, as before. */
+    $(id).addEventListener("change", () => { readControls(true, true); render(); });
+  }
+  for (const id of checks) $(id).addEventListener("input", () => readControls(true));
   for (const id of ["start", "end"]) $(id).addEventListener("change", () => { readControls(true); syncControls(); });
 
   /* ---------- rendering ---------- */
@@ -211,7 +225,7 @@
       ctx.fillStyle = "#f7e3ac"; ctx.fillRect(px - 1, 0, 2.5, h);
     }
   }
-  let dragStart = null;
+  let dragStart = null, dragStartX = 0, dragMoved = false, dragPrev = null;
   function waveTime(event) {
     const rect = wave.getBoundingClientRect();
     const ratio = Core.clamp((event.clientX - rect.left) / rect.width, 0, 1);
@@ -220,12 +234,16 @@
   wave.addEventListener("pointerdown", (e) => {
     if (!state.source) return;
     try { wave.setPointerCapture(e.pointerId); } catch { /* pointer already released */ }
-    dragStart = waveTime(e);
-    state.settings.start = dragStart; state.settings.end = dragStart;
-    drawWave();
+    /* A tap without dragging must not destroy the current selection:
+       remember it and only start selecting once the pointer really
+       moves. */
+    dragStart = waveTime(e); dragStartX = e.clientX; dragMoved = false;
+    dragPrev = { start: state.settings.start, end: state.settings.end };
   });
   wave.addEventListener("pointermove", (e) => {
     if (dragStart === null || !state.source) return;
+    if (!dragMoved && Math.abs(e.clientX - dragStartX) < 6) return;
+    dragMoved = true;
     const t = waveTime(e);
     state.settings.start = Math.min(dragStart, t);
     state.settings.end = Math.max(dragStart, t);
@@ -234,6 +252,11 @@
   function finishDrag() {
     if (dragStart === null) return;
     dragStart = null;
+    if (!dragMoved) { /* plain tap: selection untouched */
+      if (dragPrev) { state.settings.start = dragPrev.start; state.settings.end = dragPrev.end; }
+      dragPrev = null; drawWave(); return;
+    }
+    dragPrev = null;
     if (state.settings.end - state.settings.start < 0.05) {
       state.settings.end = Math.min(state.source.duration, state.settings.start + 0.05);
     }
@@ -317,7 +340,10 @@
 
   /* ---------- loading audio ---------- */
   function setSource(source, name) {
-    if (state.closed) return; /* page hidden/closing: never resurrect */
+    if (state.closed) { /* page hidden/closing: never resurrect, but say so */
+      setStatus("That audio finished loading after the page was hidden, so it was not loaded. Import it again.");
+      return;
+    }
     stopPlayback(false);
     state.source = { ...source, name: Core.sanitizeText(name, 160) || "Audio" };
     state.settings = { ...Core.DEFAULT_SETTINGS, loop: state.settings.loop,
@@ -328,20 +354,33 @@
     setStatus("Loaded " + state.source.name + ". Drag the waveform or adjust the controls, then export.");
   }
   async function decodeArrayBuffer(arrayBuffer, name) {
+    /* Refuse an over-long WAV from its header before decoding allocates
+       the uncompressed audio. Other formats are checked right after
+       decode, before any channel data is retained. */
+    const wavSeconds = Core.estimateWavSeconds(arrayBuffer);
+    if (wavSeconds !== null && wavSeconds > MAX_DECODED_SECONDS) {
+      throw new Error("That audio is longer than 30 minutes. Decoded audio is " +
+        "uncompressed in memory, so import a shorter section instead.");
+    }
     const ctx = ensureContext();
     let decoded;
-    try { decoded = await ctx.decodeAudioData(arrayBuffer.slice(0)); }
+    /* No defensive copy: the caller hands over a fresh buffer it never
+       reuses, and decodeAudioData detaches it. Copying a 120 MB import
+       first would double its peak memory for nothing. */
+    try { decoded = await ctx.decodeAudioData(arrayBuffer); }
     catch {
-      if (state.closed) return;
       throw new Error("This file's codec cannot be decoded on this device. Try WAV or MP3.");
     }
     if (decoded.duration > MAX_DECODED_SECONDS) {
       throw new Error("That audio is longer than 30 minutes. Decoded audio is " +
         "uncompressed in memory, so import a shorter section instead.");
     }
+    /* Keep the decoded channel views directly instead of copying every
+       sample again; the render pipeline always slices its own working
+       copy, so source channels are never mutated. */
     const channels = [];
     for (let i = 0; i < Math.min(2, decoded.numberOfChannels); i++) {
-      channels.push(Float32Array.from(decoded.getChannelData(i)));
+      channels.push(decoded.getChannelData(i));
     }
     setSource({ channels, sampleRate: decoded.sampleRate, duration: decoded.duration }, name);
   }
@@ -350,8 +389,22 @@
     e.target.value = "";
     if (!file) return;
     const proceed = async () => {
-      if (file.size > MAX_FILE_BYTES) { setStatus("That file is larger than 120 MB. Choose a shorter clip."); return; }
       if (file.size === 0) { setStatus("That file is empty."); return; }
+      if (file.size > MAX_FILE_BYTES) { setStatus(Core.importSizeRefusal(file.size, true)); return; }
+      if (file.size > MAX_COMPRESSED_FILE_BYTES) {
+        /* Over 40 MB only WAV is accepted: its header bounds the decode,
+           compressed audio expands unpredictably. Sniff the real header
+           from a 12-byte slice, never the file name, before loading the
+           whole file into memory. */
+        let isWav = false;
+        try { isWav = Core.isWavBytes(await file.slice(0, 12).arrayBuffer()); }
+        catch {
+          setStatus("That file is larger than 40 MB and could not be verified as WAV, so it was not imported.");
+          return;
+        }
+        const refusal = Core.importSizeRefusal(file.size, isWav);
+        if (refusal) { setStatus(refusal); return; }
+      }
       setStatus("Decoding " + Core.sanitizeText(file.name, 80) + "...");
       try { await decodeArrayBuffer(await file.arrayBuffer(), file.name); }
       catch (err) { setStatus(err.message); }
@@ -483,7 +536,13 @@
           state.settings.start = sel.start; state.settings.end = sel.end;
           $("projectName").value = project.name; state.dirty = false;
           syncControls(); render(); drawWave(); showView("studio");
-          setStatus("Applied draft settings from " + project.name + ".");
+          const mismatch = (project.sourceName && project.sourceName !== state.source.name) ||
+            (project.duration > 0 && Math.abs(project.duration - state.source.duration) > 0.5);
+          setStatus("Applied draft settings from " + project.name + "." + (mismatch
+            ? " Note: that draft was made for " + (project.sourceName || "a different source") +
+              " (" + Core.formatTime(project.duration) + "), not the current audio (" +
+              Core.formatTime(state.source.duration) + "), so its selection was clamped to fit."
+            : ""));
         };
         if (state.dirty) confirmLoss(doApply); else doApply();
       });
@@ -507,12 +566,15 @@
       state.projects = base; state.lastDeleted = null; renderProjects();
       setStatus("That draft was already restored in another tab."); return;
     }
-    const restored = Core.sanitizeProjects([state.lastDeleted, ...base]);
-    if (!restored.some((p) => p.id === state.lastDeleted.id)) {
+    /* Explicit cap check BEFORE merging: sanitizeProjects caps at 60 by
+       dropping the oldest entry, so restoring into a full list would
+       silently evict a live draft. Refuse honestly instead. */
+    if (base.length >= 60) {
       state.projects = base; renderProjects();
       setStatus("The draft list is full (60), so the deleted draft cannot be restored yet. Delete another draft first.");
       return;
     }
+    const restored = Core.sanitizeProjects([state.lastDeleted, ...base]);
     if (!persistProjects(restored)) return;
     const name = state.lastDeleted.name;
     state.lastDeleted = null;
@@ -551,23 +613,36 @@
     if (!state.source || state.renderError) { if (state.renderError) setStatus(state.renderError); return null; }
     if (!state.rendered) render();
     if (!state.rendered) return null;
+    if (Core.wavExportBytes(state.rendered) > Core.MAX_EXPORT_BYTES) {
+      setStatus("That export would be larger than 200 MB, so nothing was saved. " +
+        "Shorten the selection, raise Speed, or turn the ringtone cap on.");
+      return null;
+    }
     let buffer;
     try { buffer = Core.encodeWav(state.rendered, state.source.sampleRate); }
     catch (err) { setStatus("Export failed: " + err.message); return null; }
-    const blob = new Blob([buffer], { type: "audio/wav" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = Core.safeFilename($("projectName").value || state.source.name, "arjo-tune-ringtone");
-    document.body.appendChild(a); a.click(); a.remove();
-    /* Keep the URL alive long enough for slow downloads, tracked so
-       cleanup can revoke it instead of leaving a zombie timer/blob. */
-    state.exportUrls.set(url, setTimeout(() => {
-      URL.revokeObjectURL(url); state.exportUrls.delete(url);
-    }, 60000));
-    for (const id of ["exportBtn", "exportBtn2"]) { $(id).classList.remove("success-flash"); void $(id).offsetWidth; $(id).classList.add("success-flash"); }
-    setStatus("Exported " + a.download + " (" + Core.formatTime(renderedDuration()) +
-      ", lossless WAV). Move it to your ringtones folder or pick it in sound settings.");
+    const name = Core.safeFilename($("projectName").value || state.source.name, "arjo-tune-ringtone");
+    const bytes = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
+    /* Real platform save path: on Android a blob a[download] saves
+       nothing, so success is shown only after the native share/save
+       or browser download really completed. */
+    Core.saveBinaryFile({ window, document, URL, Blob, setTimeout },
+      name, "audio/wav", bytes).then((r) => {
+      if (r.ok) {
+        for (const id of ["exportBtn", "exportBtn2"]) { $(id).classList.remove("success-flash"); void $(id).offsetWidth; $(id).classList.add("success-flash"); }
+        setStatus("Exported " + name + " (" + Core.formatTime(renderedDuration()) +
+          ", lossless WAV). Move it to your ringtones folder or pick it in sound settings.");
+      } else if (r.cancelled && r.unconfirmed)
+        setStatus("Export was cancelled or could not be confirmed, so nothing was marked saved.");
+      else if (r.cancelled) setStatus("Export cancelled. Nothing was saved.");
+      else if (r.busy) setStatus("Finish the current export first.");
+      else if (r.tooLarge || r.reason === "too-large")
+        setStatus("That export is too large for the Android save dialog (about 52 MB maximum), so nothing was saved. " +
+          "Shorten the selection, raise Speed, or turn the ringtone cap on.");
+      else if (r.reason === "no-native-save")
+        setStatus("Export is not available in this Android build, so nothing was saved. Update ARJO Tune and try again.");
+      else setStatus("Export failed, so nothing was saved. Please try again.");
+    });
     return buffer;
   }
   $("exportBtn").addEventListener("click", exportWav);
@@ -592,6 +667,12 @@
   });
   let confirmReturnFocus = null;
   function confirmAction(title, text, yesLabel, action) {
+    if (!$("confirmBackdrop").hidden) {
+      /* Never overwrite the pending action of an open dialog; queue this
+         confirmation and show it after the current one closes. */
+      state.confirmQueue.push({ title, text, yesLabel, action });
+      return;
+    }
     confirmReturnFocus = document.activeElement;
     state.pendingAction = action;
     $("confirmTitle").textContent = title;
@@ -611,12 +692,19 @@
     confirmReturnFocus = null;
     const action = state.pendingAction; state.pendingAction = null;
     if (run && action) action();
+    const next = state.confirmQueue.shift();
+    if (next) confirmAction(next.title, next.text, next.yesLabel, next.action);
   }
   $("confirmYes").addEventListener("click", () => closeConfirm(true));
   $("confirmNo").addEventListener("click", () => closeConfirm(false));
   $("confirmBackdrop").addEventListener("click", (e) => { if (e.target === e.currentTarget) closeConfirm(false); });
   document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && !$("confirmBackdrop").hidden) closeConfirm(false);
+    if (e.key === "Tab" && !$("confirmBackdrop").hidden) {
+      /* Focus trap: keep Tab inside the confirm dialog. */
+      e.preventDefault();
+      (document.activeElement === $("confirmYes") ? $("confirmNo") : $("confirmYes")).focus();
+    }
+    else if (e.key === "Escape" && !$("confirmBackdrop").hidden) closeConfirm(false);
     else if (e.key === " " && state.source && !/INPUT|TEXTAREA|BUTTON/.test(document.activeElement.tagName)) {
       e.preventDefault(); $("playBtn").click();
     }
@@ -627,8 +715,10 @@
     if (state.dirty || state.recording || state.recordPending) { e.preventDefault(); e.returnValue = ""; }
   });
   window.addEventListener("pagehide", cleanup);
-  window.addEventListener("pageshow", (e) => {
-    if (!e.persisted) return; /* restored from back/forward cache */
+  window.addEventListener("pageshow", () => {
+    /* Clear the closed flag on every pageshow, not only back/forward
+       cache restores: a pagehide without a persisted restore must not
+       leave imports silently refusing to load. */
     state.closed = false; state.recordDiscard = false;
     if (waveObserver) waveObserver.observe(wave);
     measureWave(); drawWave(); updateTransport();
@@ -648,8 +738,6 @@
     state.closed = true;
     stopPlayback(false);
     if (waveObserver) waveObserver.disconnect();
-    for (const [url, timer] of state.exportUrls) { clearTimeout(timer); URL.revokeObjectURL(url); }
-    state.exportUrls.clear();
     state.recordDiscard = true;
     clearTimeout(state.renderTimer);
     clearTimeout(state.recordTimer);
@@ -707,12 +795,10 @@
   try {
     const capApp = window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.App;
     if (capApp && capApp.addListener) {
-      capApp.addListener("backButton", () => {
-        if (!$("confirmBackdrop").hidden) closeConfirm(false);
-        else if (state.history.length > 1) { state.history.pop(); showView(state.history[state.history.length - 1], false); }
-        else if (state.view !== "studio") showView("studio", false);
-        else if (window.__arjRequestExit) window.__arjRequestExit(); else if (capApp.exitApp) capApp.exitApp();
-      });
+      /* One canonical back handler: Capacitor Back delegates to the
+         same __arjBack the manual WebView shell calls, so the two
+         paths can never diverge or double-handle. */
+      capApp.addListener("backButton", () => { window.__arjBack(); });
     }
   } catch { /* native bridge unavailable; in-app Back still works */ }
 
@@ -818,15 +904,9 @@
       w ? w + " Exit anyway, or stay?" : "You are on the main screen. Exit " + NAME + ", or stay?",
       "Stay", "Exit", exitNow);
   }
-  function showDiscard(onDiscard) {
-    return showDialog("Discard unsaved changes?",
-      "These settings have not been saved. Discard them, or keep editing?",
-      "Keep editing", "Discard changes", function () { closeDialog(true); onDiscard(); });
-  }
   window.__arjRequestExit = function () { return showExit(); };
   window.__arjBack = function () {
     if (open) { closeDialog(false); return true; }
-    if (document.querySelector(".arj-guide-backdrop")) { try { history.back(); } catch (e) {} return true; }
     if (!$("confirmBackdrop").hidden) { closeConfirm(false); return true; }
     if (state.history.length > 1) { state.history.pop(); showView(state.history[state.history.length - 1], false); return true; }
     if (state.view !== "studio") { showView("studio", false); return true; }

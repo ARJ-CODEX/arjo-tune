@@ -91,11 +91,8 @@
     if (!m) return false;
     return licenseChecksum(m[1] + m[2]) === m[3];
   }
-  function makeLicenseKey(a, b) {
-    const clean = (v) => String(v).toUpperCase().replace(/[^A-Z2-9]/g, "").padEnd(4, "A").slice(0, 4);
-    const x = clean(a), y = clean(b);
-    return `ARJO-${x}-${y}-${licenseChecksum(x + y)}`;
-  }
+  /* No key generator ships in the app: keys are issued by A.R.J outside
+     the client, and only the format/checksum validation lives here. */
 
   function formatTime(sec) {
     if (!isNum(sec) || sec < 0) sec = 0;
@@ -108,6 +105,44 @@
   /* Sample clamp: non-finite samples become silence, never full-scale. */
   const clampSample = (v) => Number.isFinite(v) ? Math.min(1, Math.max(-1, v)) : 0;
   const MAX_RENDER_SECONDS = 600;
+  /* Shared export ceiling: the desktop Save-As IPC enforces the same
+     200 MB, so the UI refuses oversize renders before encoding instead
+     of failing generically after allocating the whole WAV. */
+  const MAX_EXPORT_BYTES = 200 * 1024 * 1024;
+  /* Android native save bridge ceiling: the whole WAV crosses the
+     WebView bridge as one base64 string and is held again in Java, so
+     cap that string at about 70 MB (about 52 MB of WAV) and refuse
+     honestly instead of risking an out-of-memory kill mid-export. The
+     Java shell enforces the identical limit. */
+  const MAX_NATIVE_BASE64_CHARS = 70 * 1024 * 1024;
+  function nativeBase64TooLarge(byteLength) {
+    return Math.ceil(byteLength / 3) * 4 > MAX_NATIVE_BASE64_CHARS;
+  }
+  /* Import ceilings: WAV duration is estimable from its header before
+     decode, so WAV may be up to 120 MB; compressed formats expand to
+     uncompressed audio of unknown length, so they stop at 40 MB. */
+  const MAX_WAV_IMPORT_BYTES = 120 * 1024 * 1024;
+  const MAX_COMPRESSED_IMPORT_BYTES = 40 * 1024 * 1024;
+  function isWavBytes(input) {
+    const b = input instanceof Uint8Array ? input
+      : (input && typeof input.byteLength === "number" ? new Uint8Array(input) : null);
+    if (!b || b.length < 12) return false;
+    const tag = (o) => String.fromCharCode(b[o], b[o + 1], b[o + 2], b[o + 3]);
+    return tag(0) === "RIFF" && tag(8) === "WAVE";
+  }
+  function importSizeRefusal(size, isWav) {
+    if (size > MAX_WAV_IMPORT_BYTES)
+      return "That file is larger than 120 MB. Choose a shorter clip.";
+    if (!isWav && size > MAX_COMPRESSED_IMPORT_BYTES)
+      return "That compressed audio file is larger than 40 MB. Decoded " +
+        "audio expands in memory, so import a shorter clip or a WAV file.";
+    return null;
+  }
+  function wavExportBytes(channels) {
+    const numCh = Math.max(1, Math.min(2, channels ? channels.length : 0));
+    const len = channels && channels[0] ? channels[0].length : 0;
+    return 44 + len * numCh * 2;
+  }
   function safeFilename(name, fallback) {
     const base = sanitizeText(name, 80).replace(/\.[a-z0-9]{1,5}$/i, "")
       .replace(/[^a-zA-Z0-9 _-]+/g, "").trim().replace(/\s+/g, "-");
@@ -354,14 +389,21 @@
       throw new RangeError("That selection renders longer than 10 minutes. " +
         "Shorten the selection, raise Speed, or turn the ringtone cap on.");
     }
-    let out = trimChannels(sourceChannels, sampleRate, sel.start, sel.end);
+    /* Compute the exact sample window first. With the ringtone cap only
+       the first 30 s after speed survives (the last part of the selection
+       when reversed), so slice that window directly from the source
+       instead of copying the whole selection and discarding most of it
+       on every control change. The window is sample-identical to the
+       old trim-then-cap result. */
+    const srcLen = sourceChannels[0].length;
+    let winA = Math.max(0, Math.floor(sel.start * sampleRate));
+    let winB = Math.min(srcLen, Math.ceil(sel.end * sampleRate));
     if (s.ringtoneCap && estLen > 30 * sampleRate) {
-      /* Only the first 30 s after speed survives the cap (the last part of
-         the selection when reversed), so keep just the input that can
-         contribute instead of speed-shifting the whole selection. */
       const keep = Math.ceil(30 * sampleRate * s.speed) + 2;
-      out = out.map((c) => s.reverse ? c.slice(Math.max(0, c.length - keep)) : c.slice(0, keep));
+      if (s.reverse) winA = Math.max(winA, winB - keep);
+      else winB = Math.min(winB, winA + keep);
     }
+    let out = sourceChannels.map((c) => c.slice(winA, Math.max(winA, winB)));
     if (s.reverse) out = reverseChannels(out);
     out = speedChannels(out, s.speed);
     /* The ringtone cap limits the exported clip, so it applies after speed:
@@ -434,6 +476,17 @@
       bitsPerSample: v.getUint16(34, true), dataBytes: v.getUint32(40, true)
     };
   }
+  /* Pre-decode duration estimate for WAV input, so an over-long WAV is
+     refused before decodeAudioData allocates the uncompressed audio.
+     Returns null when the header cannot support a trustworthy estimate
+     (non-WAV, zero fields, or a data size beyond the actual file). */
+  function estimateWavSeconds(buffer) {
+    const h = parseWavHeader(buffer);
+    if (!h || !h.channels || !h.sampleRate || !h.bitsPerSample || !h.dataBytes) return null;
+    if (h.dataBytes > buffer.byteLength) return null;
+    const bytesPerSecond = h.sampleRate * h.channels * (h.bitsPerSample / 8);
+    return bytesPerSecond > 0 ? h.dataBytes / bytesPerSecond : null;
+  }
 
   function demoTone(sampleRate) {
     const sr = Math.round(clamp(sampleRate || 44100, 8000, 96000)), seconds = 8;
@@ -451,13 +504,133 @@
     return { channels: [left, right], sampleRate: sr, duration: seconds };
   }
 
+
+  /* Save a binary export (WAV) through the real platform path.
+     Android WebView/Capacitor cannot download blob: URLs, so an
+     a[download] click there silently saves nothing while the UI said
+     "Exported" — false success. Order: Capacitor Filesystem (base64
+     CACHE write) + Share with files:[uri] (never a file:// url), then
+     the desktop Save-As bridge (cancel/write result reported back),
+     then an honest "no-native-save" inside a native shell without a
+     save path, and only then a browser download.
+     Result: {ok, cancelled, busy, unconfirmed, reason}. */
+  let binarySaveBusy = false;
+  function bytesToBase64(bytes) {
+    let binary = "";
+    const chunk = 0x8000;
+    for (let i = 0; i < bytes.length; i += chunk)
+      binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+    return btoa(binary);
+  }
+  function saveBinaryFile(env, name, mime, bytes) {
+    env = env || {};
+    const win = env.window || {};
+    if (!bytes || !bytes.length) return Promise.resolve({ ok: false, reason: "failed" });
+    if (binarySaveBusy) return Promise.resolve({ ok: false, busy: true, reason: "busy" });
+    const nativeSave = win.ArjNativeSave;
+    if (nativeSave && typeof nativeSave.saveBase64 === "function") {
+      /* Refuse before encoding: building a >70 MB base64 string just to
+         have the shell reject it is the memory spike being avoided. */
+      if (nativeBase64TooLarge(bytes.length))
+        return Promise.resolve({ ok: false, tooLarge: true, reason: "too-large" });
+      /* Shipped Android manual WebView shell: system save dialog via
+         ACTION_CREATE_DOCUMENT. The shell decodes the base64 and writes
+         on a background thread, then calls __arjBinarySaved(ok,
+         cancelled) only after the write finished. Cancel and failure
+         are reported honestly; a timeout guard and a cleared callback
+         mean a lost result can never wedge later exports. */
+      binarySaveBusy = true;
+      return new Promise((resolve) => {
+        let settled = false;
+        const finish = (r) => {
+          if (settled) return; settled = true;
+          clearTimeout(timer);
+          if (win.__arjBinarySaved === callback) win.__arjBinarySaved = null;
+          binarySaveBusy = false;
+          resolve(r);
+        };
+        const callback = (ok, cancelled, reason) => finish(ok
+          ? { ok: true, reason: "native" }
+          : reason === "too-large" ? { ok: false, tooLarge: true, reason: "too-large" }
+          : cancelled ? { ok: false, cancelled: true, reason: "cancelled" }
+          : { ok: false, reason: "failed" });
+        const timer = (env.setTimeout || setTimeout)(
+          () => finish({ ok: false, reason: "failed" }), 600000);
+        win.__arjBinarySaved = callback;
+        try {
+          nativeSave.saveBase64(name, mime,
+            bytesToBase64(bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes)));
+        } catch (e) { finish({ ok: false, reason: "failed" }); }
+      });
+    }
+    const plugins = win.Capacitor && win.Capacitor.Plugins;
+    const desktop = win.arjoTuneDesktop;
+    const hasDesktop = !!(desktop && typeof desktop.saveExport === "function");
+    if ((plugins && plugins.Filesystem && plugins.Share) || hasDesktop) {
+      binarySaveBusy = true;
+      const done = (r) => { binarySaveBusy = false; return r; };
+      let base64;
+      try { base64 = bytesToBase64(bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes)); }
+      catch (e) { return Promise.resolve(done({ ok: false, reason: "failed" })); }
+      if (hasDesktop && !(plugins && plugins.Filesystem)) {
+        return Promise.resolve()
+          .then(() => desktop.saveExport({ name, mime, base64 }))
+          .then((v) => {
+            if (v && (v.canceled || v.cancelled)) return done({ ok: false, cancelled: true, reason: "cancelled" });
+            if (v && v.ok === false) return done({ ok: false, reason: "failed" });
+            if (v && v.status === "canceled") return done({ ok: false, cancelled: true, reason: "cancelled" });
+            if (v && (v.ok === true || v.status === "saved")) return done({ ok: true, reason: "native" });
+            return done({ ok: false, reason: "failed" });
+          })
+          .catch(() => done({ ok: false, reason: "failed" }));
+      }
+      const fs = plugins.Filesystem, share = plugins.Share;
+      let written = false;
+      const unique = Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 8);
+      const cacheName = /\.[^.]+$/.test(name)
+        ? name.replace(/\.[^.]+$/, "-" + unique + "$&") : name + "-" + unique;
+      const cleanupNow = () => (!written || !fs.deleteFile) ? Promise.resolve()
+        : Promise.resolve(fs.deleteFile({ path: cacheName, directory: "CACHE" })).catch(() => {});
+      const cleanupLater = () => { (env.setTimeout || setTimeout)(() => cleanupNow(), 60000); };
+      return Promise.resolve()
+        .then(() => fs.writeFile({ path: cacheName, data: base64, directory: "CACHE" }))
+        .then((w) => {
+          written = true;
+          const uri = w && w.uri;
+          if (!uri) throw new Error("no uri");
+          return share.share({ title: name, dialogTitle: "Save " + name, files: [uri] });
+        })
+        .then(() => { cleanupLater(); return done({ ok: true, reason: "share" }); })
+        .catch((e) => {
+          const cancelled = /cancel|abort/i.test(String((e && (e.message || e.code)) || e || ""));
+          if (cancelled) { cleanupLater(); return done({ ok: false, cancelled: true, unconfirmed: true, reason: "cancelled" }); }
+          return cleanupNow().then(() => done({ ok: false, reason: "failed" }));
+        });
+    }
+    if (win.Capacitor || win.ArjNative || win.ArjNativeSave || win.arjoTuneDesktop) {
+      return Promise.resolve({ ok: false, reason: "no-native-save" });
+    }
+    try {
+      const blob = new env.Blob([bytes], { type: mime });
+      const url = env.URL.createObjectURL(blob);
+      const a = env.document.createElement("a");
+      a.href = url; a.download = name;
+      env.document.body.appendChild(a); a.click(); a.remove();
+      (env.setTimeout || setTimeout)(() => env.URL.revokeObjectURL(url), 60000);
+      return Promise.resolve({ ok: true, reason: "download" });
+    } catch (e) { return Promise.resolve({ ok: false, reason: "failed" }); }
+  }
+
   const api = {
     clamp, DEFAULT_SETTINGS, sanitizeSettings, sanitizeText, sanitizeProject,
-    sanitizeProjects, validateLicenseKey, makeLicenseKey, formatTime,
-    safeFilename, clampSelection, clampSample, MAX_RENDER_SECONDS, peakOf, trimChannels, reverseChannels,
+    sanitizeProjects, validateLicenseKey, formatTime,
+    safeFilename, clampSelection, clampSample, MAX_RENDER_SECONDS, MAX_EXPORT_BYTES,
+    MAX_NATIVE_BASE64_CHARS, nativeBase64TooLarge,
+    MAX_WAV_IMPORT_BYTES, MAX_COMPRESSED_IMPORT_BYTES, isWavBytes, importSizeRefusal,
+    wavExportBytes, estimateWavSeconds, peakOf, trimChannels, reverseChannels,
     speedChannels, applyFades, applyGainNormalize, applyEcho, makeImpulse,
     applyReverb, convolve, biquadCoeffs, applyBiquad, renderChannels, waveformPeaks,
-    encodeWav, parseWavHeader, demoTone
+    encodeWav, parseWavHeader, demoTone, saveBinaryFile
   };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   global.ARJOTuneCore = api;

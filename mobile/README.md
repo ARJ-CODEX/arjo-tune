@@ -2,13 +2,17 @@
 
 By A.R.J. Project page: https://github.com/ARJ-CODEX
 
-The Android app is a Capacitor shell around the shared ARJO Tune web code in
-the repository root. The studio, effects, recording, drafts, and WAV export
-are identical to the Windows build and work offline.
+The official Android release is a manual WebView shell around the shared
+ARJO Tune web code in the repository root, built by
+`android-shell/build-arjo-tune-final.py`, which adds the native
+`ArjNativeSave` save bridge (system save dialog) that WAV export uses.
+This folder also carries a Capacitor project definition for the same web
+code; its Filesystem + Share export path is implemented in `core.js`.
+The studio, effects, recording, drafts, and WAV export work offline.
 
 ## Build
 
-1. Install dependencies in this folder: `npm install`
+1. Install dependencies in this folder: `npm ci`
 2. Create the native Android project once: `npm run stage && npx cap add android`
 3. Stage the web code and sync: `npm run sync`
 4. Open the native project: `npm run open`

@@ -9,7 +9,7 @@ and works offline. No account, no ads, no watermark.
 <!-- download-status:start -->
 ## Download
 
-**Current version:** 1.0.4 (2026-12-17)
+**Current version:** 1.0.4 (2026-12-23)
 
 **Official downloads:** [GitHub Releases](https://github.com/ARJ-CODEX/arjo-tune/releases) (tag `v1.0.4`)
 
@@ -90,8 +90,11 @@ WAV for ringtones, notifications, and alarms, and the quality is exact.
 MP3 export is not offered in this build because it contains no MP3 encoder;
 ARJO Tune never labels a file as a format it did not truly write.
 
-On Android, move the exported file to the Ringtones folder or pick it in
-sound settings. On Windows, use it in sound settings or any media app.
+On Android, export opens the system save dialog so you choose where the
+WAV file is written; cancelling it saves nothing. Then move the exported
+file to the Ringtones folder or pick it in sound settings. On Windows,
+export opens a Save-As dialog; use the file in sound settings or any
+media app. Exports are limited to 200 MB.
 
 ## Pro
 

@@ -113,7 +113,7 @@ test("project sanitization strips control chars and caps list", () => {
   assert.deepEqual(Core.sanitizeProjects({}), []);
 });
 test("license key checksum", () => {
-  const key = Core.makeLicenseKey("TUNE", "2026");
+  const key = "ARJO-TUNE-226A-L77R"; /* issued-format fixture; no generator ships */
   assert.ok(Core.validateLicenseKey(key));
   assert.ok(Core.validateLicenseKey(key.toLowerCase()));
   assert.equal(Core.validateLicenseKey("ARJO-AAAA-AAAA-AAAA"), false);

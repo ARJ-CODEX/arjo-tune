@@ -14,7 +14,7 @@ no watermark.
 <!-- download-status:start -->
 ## Download
 
-**Current version:** 1.0.4 (2026-12-17)
+**Current version:** 1.0.4 (2026-12-23)
 
 **Official downloads:** [GitHub Releases](https://github.com/ARJ-CODEX/arjo-tune/releases) (tag `v1.0.4`)
 

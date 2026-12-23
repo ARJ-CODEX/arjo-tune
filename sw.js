@@ -2,7 +2,7 @@
 "use strict";
 const CACHE = "arjo-tune-v5";
 const ASSETS = ["./", "index.html", "style.css", "core.js", "guide.js", "app.js",
-  "manifest.webmanifest", "icon.svg", "icon-192.png", "icon-512.png",
+  "locale-en.js", "manifest.webmanifest", "icon.svg", "icon-192.png", "icon-512.png",
   "icon-maskable-512.png", "apple-touch-icon.png", "favicon.ico"];
 self.addEventListener("install", (event) => {
   /* Cache each asset independently so a missing optional icon never blocks install. */

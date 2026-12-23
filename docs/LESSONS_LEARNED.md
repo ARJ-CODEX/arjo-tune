@@ -88,3 +88,36 @@ By A.R.J. Decisions, bugs, tests, and reusable lessons for ARJO Tune.
 - Maskable icon regenerated opaque full-bleed (glossy black) with artwork fitted to the 66/108 safe-circle width; previously transparent corners and/or artwork beyond the safe circle (Canvas excepted, see its note).
 - Permanent regression tests: `tests/permanent-tests.test.mjs` (CSP/no inline styles, maskable opacity/safe circle, back-law presence, staged-APK dex completeness incl. inner classes + round icon + launcher inset, adversarial core inputs). E1 static/unit; Chromium CSP/overflow/back-dialog checks were E2 in the audit; real-phone install/launch/icon/back remains E4-pending and untested.
 - Root Back verified in Chromium: single `__arjBack()` opens Stay/Exit, Back while dialog = Stay (single dialog, no stacking).
+
+## Round-1 review lessons (1.0.4 hardening)
+
+- Verify which shell ships before trusting an export path: the shipped
+  Android shell is the manual WebView shell, so WAV export now uses a
+  native `ArjNativeSave.saveBase64` bridge (system save dialog,
+  background-thread write, `__arjBinarySaved(ok, cancelled)` callback
+  only after the write) whose driver source lives in
+  `mobile/android-shell/build-arjo-tune-final.py`. Capacitor
+  Filesystem + Share and the desktop Save-As bridge remain as their
+  platforms' paths, and a native shell without a save path refuses
+  honestly instead of clicking a blob download that saves nothing.
+- A cap enforced by a sanitizer is a silent eviction: restoring a
+  deleted draft into a full 60-draft list dropped a live draft, so the
+  cap is now checked explicitly before merging and refused with a
+  clear message.
+- Compute the cap window before copying: trim copied the whole
+  selection and then discarded everything past the 30 s ringtone cap
+  on every control change; the exact sample window is now sliced
+  directly from the source (sample-identical, including reverse).
+- Import peak memory: no defensive `arrayBuffer.slice(0)` copy before
+  decode, no per-channel sample copies after it (the render pipeline
+  slices its own working copy), and over-long WAV files are refused
+  from their header before decoding allocates uncompressed audio.
+- One shared export ceiling (200 MB) is checked before WAV encoding,
+  matching the desktop Save-As limit, with a specific message instead
+  of a generic failure after a huge allocation.
+- No license-key generator ships in the client; only format/checksum
+  validation lives in `core.js`, and keys are issued outside the app.
+- A waveform tap without dragging keeps the current selection; only a
+  real drag starts a new one. Confirm dialogs queue instead of
+  overwriting a pending action, and trap Tab focus. Capacitor Back
+  delegates to the same `__arjBack` handler as the manual shell.
