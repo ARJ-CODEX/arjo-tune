@@ -163,7 +163,7 @@ shells.MAIN = main
 
 if __name__ == "__main__":
     app = [a for a in shells.apps if a["slug"] == "arjo-tune"][0]
-    assert app["version"] == "1.0.4", app
+    assert app["version"] == "1.0.5", app
     result = shells.build(app)
     print(result)
     print("ARJO TUNE FINAL OK")
