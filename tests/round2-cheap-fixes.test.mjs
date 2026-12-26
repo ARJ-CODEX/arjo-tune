@@ -111,9 +111,9 @@ test("F4 non-WAV import over 40 MB refused, WAV keeps 120 MB", () => {
   assert.ok(app.includes("could not be verified as WAV"));
 });
 
-test("F11 changelog documents save dialog and fixes under current 1.0.5", () => {
+test("F11 changelog documents save dialog and fixes under 1.0.5 (current 1.0.6)", () => {
   const pkg = JSON.parse(read("package.json"));
-  assert.equal(pkg.version, "1.0.5");
+  assert.equal(pkg.version, "1.0.6");
   const log = read("CHANGELOG.md");
   const section = log.slice(log.indexOf("## [1.0.5]"), log.indexOf("## [1.0.4]"));
   for (const needle of ["system save dialog", "about 52 MB", "Slider drags",

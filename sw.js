@@ -1,7 +1,7 @@
 /* ARJO Tune offline shell. Copyright (c) A.R.J. All rights reserved. */
 "use strict";
-const CACHE = "arjo-tune-v5";
-const ASSETS = ["./", "index.html", "style.css", "core.js", "guide.js", "app.js",
+const CACHE = "arjo-tune-v7";
+const ASSETS = ["./", "index.html", "arj-home.webp", "arj-donate.webp", "style.css", "core.js", "guide.js", "app.js",
   "locale-en.js", "manifest.webmanifest", "icon.svg", "icon-192.png", "icon-512.png",
   "icon-maskable-512.png", "apple-touch-icon.png", "favicon.ico"];
 self.addEventListener("install", (event) => {

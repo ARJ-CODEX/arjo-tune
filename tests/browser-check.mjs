@@ -115,7 +115,7 @@ try {
   await shot("screenshot-guide.png");
   await evalJs(`document.querySelector('[data-view="pro"]').click()`);
   await wait(300);
-  check("pro honest, no fake checkout", await evalJs(`document.body.textContent.includes('No fake checkout') && document.body.textContent.includes('github.com/ARJ-CODEX')`));
+  check("pro honest, no fake checkout", await evalJs(`document.body.textContent.includes('No fake checkout') && document.body.textContent.includes('coffee (donate) icon')`));
   await evalJs(`(()=>{document.getElementById('licenseKey').value='ARJO-AAAA-AAAA-AAAA';document.getElementById('activateBtn').click();})()`);
   await wait(200);
   check("bad license rejected", await evalJs(`document.getElementById('licenseStatus').textContent.includes('not valid')`));

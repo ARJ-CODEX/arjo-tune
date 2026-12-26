@@ -1,6 +1,6 @@
 {
   "name": "arjo-tune-desktop",
-  "version": "1.0.5",
+  "version": "1.0.6",
   "description": "ARJO Tune for Windows by A.R.J.",
   "author": "A.R.J",
   "homepage": "https://github.com/ARJ-CODEX/arjo-tune",
@@ -37,6 +37,8 @@
       "../manifest.webmanifest",
       "../icon.svg",
       "../icon-192.png",
+      "../arj-home.webp",
+      "../arj-donate.webp",
       "../icon-512.png",
       "../icon-maskable-512.png",
       "../apple-touch-icon.png",

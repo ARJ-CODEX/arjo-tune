@@ -2,7 +2,7 @@
 "use strict";
 window.ARJOTuneGuide = [
     ["Back button and exiting", ["Back inside the app returns to the previous screen or closes the open dialog immediately. If a form has unsaved changes, or an operation is running, Back first asks whether to discard or keep editing. On the main (root) screen, the Android Back button and closing the desktop window ask Stay or Exit before the app closes, with a clear warning when unsaved work or a running operation would be lost."]],
-    ["Download", ["Current version: 1.0.5 (2026-12-24)", "Official downloads: GitHub Releases: https://github.com/ARJ-CODEX/arjo-tune/releases (tag v1.0.5)", "Version 1.0.5 is a native Android release by A.R.J. Download ARJO-Tune-1.0.5-android.apk from the official GitHub Releases page above; it is signed with the A.R.J Android release key. There is no Web/PWA release.", "Verify before installing", "Download only from the official GitHub Releases page above. Verify the SHA-256 checksum of every downloaded asset against SHA256SUMS published with this release before installing; checksum verification does not replace code signing. No Pro checkout, sponsor link, crypto gateway, or wallet address is configured in this release, and no payment is taken in the app. The free version is complete. See CHANGELOG.md for version history and update notes. Back up or export your data before updating when the app provides an export option."]],
+    ["Download", ["Current version: 1.0.6 (2026-12-26)", "Official downloads: GitHub Releases: https://github.com/ARJ-CODEX/arjo-tune/releases (tag v1.0.6)", "Version 1.0.6 is a native Android release by A.R.J. Download ARJO-Tune-1.0.6-android.apk from the official GitHub Releases page above; it is signed with the A.R.J Android release key. There is no Web/PWA release.", "Verify before installing", "Download only from the official GitHub Releases page above. Verify the SHA-256 checksum of every downloaded asset against SHA256SUMS published with this release before installing; checksum verification does not replace code signing. No Pro checkout is configured in this release, and no payment is taken in the app. To support A.R.J, use the coffee (donate) icon in the app or the official donate page: https://arj-donate.pages.dev. The free version is complete. See CHANGELOG.md for version history and update notes. Back up or export your data before updating when the app provides an export option."]],
     ["ARJO Tune guide", [
     "ARJO Tune turns a song, voice note, or recording into a clean ringtone, alarm, or alert sound. Everything runs on your device and works offline. No account, no ads, no watermark."
   ]],
@@ -41,7 +41,7 @@ window.ARJOTuneGuide = [
   ]],
   ["Pro", [
     "The free edition includes every editing feature. Pro is a supporter upgrade activated by an offline license key in the Pro view; no account is required.",
-    "Payment is not processed inside this build and no fake checkout is shown. Official details, when published by A.R.J, appear at github.com/ARJ-CODEX."
+    "No Pro checkout is configured, payment is not processed inside this build, and no fake checkout is shown. To support A.R.J, use the coffee (donate) icon in the menu or at the bottom of the app, which opens the official donate page: https://arj-donate.pages.dev. Only trust donation details on that official page."
   ]],
   ["Data safety and privacy", [
     "Audio never leaves your device. There is no upload, account, tracking, or advertising.",
